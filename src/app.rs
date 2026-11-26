@@ -1,0 +1,847 @@
+//! Shared application state: screen flow, media loading, file picker and results.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use bevy::prelude::*;
+use bevy::window::FileDragAndDrop;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::chart;
+use crate::config::{Params, Settings};
+use crate::demo::demo_media;
+use crate::loader::{LoadedMedia, load};
+use crate::song::SongData;
+use crate::tuning::{Field, Layers, Origin};
+
+#[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Screen {
+  #[default]
+  Menu,
+  Game,
+  Result,
+}
+
+#[derive(Resource, Clone, Debug, Default)]
+pub struct StartOptions {
+  pub path: Option<PathBuf>,
+  pub demo: bool,
+  pub auto_start: bool,
+  pub autoplay: bool,
+  /// Capture one frame after this many seconds of gameplay, then exit.
+  pub capture_at: Option<f32>,
+  pub capture_path: Option<PathBuf>,
+  pub capture_menu: Option<PathBuf>,
+  /// Open the appearance / preview page after a short delay, capture it, exit.
+  pub capture_preview: Option<PathBuf>,
+  pub benchmark: Option<f32>,
+  pub difficulty: Option<u8>,
+  pub rate: Option<f32>,
+}
+
+/// How gameplay text separates itself from the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextContrast {
+  None,
+  #[default]
+  Shadow,
+  Background,
+}
+
+impl TextContrast {
+  pub const OPTIONS: [(Self, &'static str); 3] = [(Self::None, "无"), (Self::Shadow, "阴影"), (Self::Background, "背景")];
+}
+
+/// Visual style of the flash that appears when a note is judged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HitEffect {
+  Off,
+  #[default]
+  Glow,
+  Ring,
+}
+
+impl HitEffect {
+  pub const OPTIONS: [(Self, &'static str); 3] = [(Self::Off, "关闭"), (Self::Glow, "光晕"), (Self::Ring, "圆圈")];
+}
+
+/// Frame pacing selected in the settings panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FpsLimit {
+  #[default]
+  Vsync,
+  Unlimited,
+  Cap30,
+  Cap60,
+  Cap90,
+  Cap120,
+  Cap144,
+  Cap240,
+}
+
+impl FpsLimit {
+  pub const OPTIONS: [(Self, &'static str); 8] = [(Self::Vsync, "垂直同步"), (Self::Unlimited, "不限制"), (Self::Cap30, "30 FPS"), (Self::Cap60, "60 FPS"), (Self::Cap90, "90 FPS"), (Self::Cap120, "120 FPS"), (Self::Cap144, "144 FPS"), (Self::Cap240, "240 FPS")];
+
+  /// Target frame rate, or `None` for vsync / unlimited.
+  pub fn cap(self) -> Option<u32> {
+    match self {
+    Self::Vsync | Self::Unlimited => None,
+    Self::Cap30 => Some(30),
+    Self::Cap60 => Some(60),
+    Self::Cap90 => Some(90),
+    Self::Cap120 => Some(120),
+    Self::Cap144 => Some(144),
+    Self::Cap240 => Some(240),
+    }
+  }
+}
+
+/// Shape of the lane background behind the falling notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaneStyle {
+  #[default]
+  Bar,
+  Line,
+}
+
+impl LaneStyle {
+  pub const OPTIONS: [(Self, &'static str); 2] = [(Self::Bar, "柱形"), (Self::Line, "线形")];
+}
+
+/// One independently configurable lane color category (background, note or key
+/// hint). A solid color wins over per-lane overrides, which in turn use the
+/// generated cyan-to-violet gradient.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaneColorSet {
+  /// Per-lane overrides; `None` falls back to the generated palette.
+  pub overrides: Vec<Option<[f32; 3]>>,
+  /// When set, every lane uses this single color.
+  pub solid: Option<[f32; 3]>,
+}
+
+/// Accepts both the current object form and the legacy per-lane array.
+fn deserialize_lane_colors<'de, D>(deserializer: D) -> Result<LaneColorSet, D::Error>
+where D: Deserializer<'de> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Compat {
+    Current(LaneColorSet),
+    Legacy(Vec<Option<[f32; 3]>>),
+  }
+  Ok(match Compat::deserialize(deserializer)? {
+  Compat::Current(set) => set,
+  Compat::Legacy(overrides) => LaneColorSet { overrides, solid: None },
+  })
+}
+
+impl LaneColorSet {
+  /// Resolves the set against `fallback`, which is the generated lane palette
+  /// for lane categories and the lane's note color for note-type overrides.
+  pub fn resolve(&self, lane: usize, fallback: [f32; 3]) -> [f32; 3] { self.solid.or_else(|| self.overrides.get(lane).copied().flatten()).unwrap_or(fallback) }
+
+  pub fn color(&self, lane: usize, lane_count: usize) -> [f32; 3] { self.resolve(lane, lane_palette(lane, lane_count)) }
+
+  pub fn is_override(&self, lane: usize) -> bool { self.overrides.get(lane).is_some_and(Option::is_some) }
+
+  /// True when the set defers every lane to the generated palette / base color.
+  pub fn is_auto(&self) -> bool { self.solid.is_none() && self.overrides.iter().all(Option::is_none) }
+
+  pub fn set_override(&mut self, lane: usize, color: [f32; 3]) {
+    let length = self.overrides.len().max(lane + 1);
+    self.overrides.resize(length, None);
+    self.overrides[lane] = Some(color);
+  }
+
+  pub fn clear_override(&mut self, lane: usize) {
+    if lane < self.overrides.len() {
+      self.overrides[lane] = None;
+    }
+  }
+
+  pub fn clear(&mut self) {
+    self.overrides.clear();
+    self.solid = None;
+  }
+}
+
+/// User-adjustable visual tint. Panel and lane alphas can go all the way to an
+/// opaque 100%; the defaults stay low so the background remains visible.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+  pub tint: [f32; 3],
+  pub panel_alpha: f32,
+  pub lane_alpha: f32,
+  /// Tinted overlay drawn above the background image / video. 100% is opaque.
+  pub backdrop_alpha: f32,
+  /// Contrast treatment applied to egui screens and the gameplay HUD.
+  pub text_contrast: TextContrast,
+  /// Opacity of the text background plate in [`TextContrast::Background`] mode.
+  pub text_background_alpha: f32,
+  /// Flash style shown on a successful hit.
+  pub effect_style: HitEffect,
+  /// Fade the intro information after the song starts.
+  pub fade_game_info: bool,
+  /// Show the lane key labels under the judgement line.
+  pub show_key_labels: bool,
+  /// Show the song / difficulty line in the top-right corner.
+  pub show_top_info: bool,
+  /// Show the judgement name ("完美", "偏移", ...) on every hit.
+  pub show_hit_names: bool,
+  /// Show a live FPS counter in the gameplay HUD.
+  pub show_fps: bool,
+  pub fps_limit: FpsLimit,
+  /// Background image / GIF / video path. Defaults to the bundled image; an
+  /// empty string means no background (fully transparent).
+  pub background_path: String,
+  /// Lane background shape.
+  pub lane_style: LaneStyle,
+  /// Per-lane background colors. Accepts the old `Vec<Option<[f32; 3]>>` form.
+  #[serde(default, deserialize_with = "deserialize_lane_colors")]
+  pub lane_colors: LaneColorSet,
+  /// Per-lane note colors used by every note kind that still follows the lane.
+  pub note_colors: LaneColorSet,
+  /// Per-lane key-hint colors.
+  pub key_colors: LaneColorSet,
+  /// Note colors per kind. Each set may follow the lane note color, use one
+  /// solid color, or override individual lanes.
+  pub note_pass_colors: LaneColorSet,
+  pub note_hit_colors: LaneColorSet,
+  pub note_hold_colors: LaneColorSet,
+  /// Per-lane key overrides by display name; missing entries use the default layout.
+  pub lane_keys: Vec<String>,
+  /// Legacy switch from before `background_path` became the only background
+  /// control. Read during migration, never written again.
+  #[serde(default, rename = "background_image", skip_serializing)]
+  pub legacy_background_image: Option<bool>,
+  /// Version-2 solid note-kind colors, migrated into the per-kind color sets.
+  #[serde(default, rename = "note_pass_color", skip_serializing)]
+  pub legacy_note_pass_color: Option<[f32; 3]>,
+  #[serde(default, rename = "note_hit_color", skip_serializing)]
+  pub legacy_note_hit_color: Option<[f32; 3]>,
+  #[serde(default, rename = "note_hold_color", skip_serializing)]
+  pub legacy_note_hold_color: Option<[f32; 3]>,
+}
+
+impl Default for Appearance {
+  fn default() -> Self {
+    Self {
+      tint: [0.72, 0.84, 1.0],
+      panel_alpha: 0.5,
+      lane_alpha: 0.16,
+      backdrop_alpha: 0.0,
+      text_contrast: TextContrast::Shadow,
+      text_background_alpha: 0.38,
+      effect_style: HitEffect::Glow,
+      fade_game_info: true,
+      show_key_labels: true,
+      show_top_info: true,
+      show_hit_names: true,
+      show_fps: false,
+      fps_limit: FpsLimit::Vsync,
+      background_path: crate::background::DEFAULT_BACKGROUND_PATH.to_owned(),
+      lane_style: LaneStyle::Bar,
+      lane_colors: LaneColorSet::default(),
+      note_colors: LaneColorSet::default(),
+      key_colors: LaneColorSet::default(),
+      note_pass_colors: LaneColorSet::default(),
+      note_hit_colors: LaneColorSet::default(),
+      note_hold_colors: LaneColorSet::default(),
+      lane_keys: Vec::new(),
+      legacy_background_image: None,
+      legacy_note_pass_color: None,
+      legacy_note_hit_color: None,
+      legacy_note_hold_color: None,
+    }
+  }
+}
+
+impl Appearance {
+  pub fn color(&self) -> Color { Color::srgb(self.tint[0], self.tint[1], self.tint[2]) }
+
+  /// Darkened tint used by the backdrop overlay, so raising the slider actually
+  /// dims the background / video instead of washing it out.
+  pub fn backdrop_color(&self) -> [f32; 3] { [self.tint[0] * 0.35, self.tint[1] * 0.35, self.tint[2] * 0.35] }
+
+  pub fn backdrop_color_bevy(&self) -> Color {
+    let [red, green, blue] = self.backdrop_color();
+    Color::srgb(red, green, blue)
+  }
+
+  /// Effective lane background color for `lane`.
+  pub fn lane_color(&self, lane: usize, lane_count: usize) -> [f32; 3] { self.lane_colors.color(lane, lane_count) }
+
+  /// Effective note color for `lane`.
+  pub fn note_color(&self, lane: usize, lane_count: usize) -> [f32; 3] { self.note_colors.color(lane, lane_count) }
+
+  /// Effective key-hint color for `lane`.
+  pub fn key_color(&self, lane: usize, lane_count: usize) -> [f32; 3] { self.key_colors.color(lane, lane_count) }
+
+  pub fn lane_color_bevy(&self, lane: usize, lane_count: usize) -> Color {
+    let [red, green, blue] = self.lane_color(lane, lane_count);
+    Color::srgb(red, green, blue)
+  }
+
+  pub fn note_color_bevy(&self, lane: usize, lane_count: usize) -> Color {
+    let [red, green, blue] = self.note_color(lane, lane_count);
+    Color::srgb(red, green, blue)
+  }
+
+  /// Color set assigned to every note of one kind.
+  pub fn note_kind_colors(&self, kind: crate::chart::NoteKind) -> &LaneColorSet {
+    match kind {
+    crate::chart::NoteKind::Pass => &self.note_pass_colors,
+    crate::chart::NoteKind::Hit => &self.note_hit_colors,
+    crate::chart::NoteKind::Hold => &self.note_hold_colors,
+    }
+  }
+
+  pub fn note_kind_colors_mut(&mut self, kind: crate::chart::NoteKind) -> &mut LaneColorSet {
+    match kind {
+    crate::chart::NoteKind::Pass => &mut self.note_pass_colors,
+    crate::chart::NoteKind::Hit => &mut self.note_hit_colors,
+    crate::chart::NoteKind::Hold => &mut self.note_hold_colors,
+    }
+  }
+
+  /// Note color after combining the per-lane note color with the type override.
+  pub fn effective_note_color(&self, lane: usize, lane_count: usize, kind: crate::chart::NoteKind) -> [f32; 3] {
+    let fallback = self.note_color(lane, lane_count);
+    self.note_kind_colors(kind).resolve(lane, fallback)
+  }
+
+  pub fn note_color_bevy_for(&self, lane: usize, lane_count: usize, kind: crate::chart::NoteKind) -> Color {
+    let [red, green, blue] = self.effective_note_color(lane, lane_count, kind);
+    Color::srgb(red, green, blue)
+  }
+
+  pub fn key_color_bevy(&self, lane: usize, lane_count: usize) -> Color {
+    let [red, green, blue] = self.key_color(lane, lane_count);
+    Color::srgb(red, green, blue)
+  }
+
+  /// Effective key bound to `lane`, honoring the per-lane override.
+  pub fn lane_key(&self, lane: usize, lane_count: usize) -> KeyCode { self.lane_keys.get(lane).and_then(|name| crate::input::key_from_name(name)).unwrap_or_else(|| crate::input::default_lane_keys(lane_count)[lane.min(lane_count.max(1) - 1)]) }
+
+  pub fn lane_key_label(&self, lane: usize, lane_count: usize) -> &'static str { crate::input::key_label(self.lane_key(lane, lane_count)) }
+
+  pub fn lane_labels(&self, lane_count: usize) -> Vec<&'static str> { (0..lane_count).map(|lane| self.lane_key_label(lane, lane_count)).collect() }
+
+  pub fn set_lane_key(&mut self, lane: usize, key: KeyCode) {
+    if let Some(name) = crate::input::key_name(key) {
+      let length = self.lane_keys.len().max(lane + 1);
+      self.lane_keys.resize(length, String::new());
+      self.lane_keys[lane] = name.to_owned();
+    }
+  }
+
+  pub fn clear_lane_key(&mut self, lane: usize) {
+    if lane < self.lane_keys.len() {
+      self.lane_keys[lane].clear();
+    }
+  }
+}
+
+/// Generated cyan-to-violet gradient used when a lane has no custom color.
+pub fn lane_palette(lane: usize, lane_count: usize) -> [f32; 3] {
+  let t = if lane_count <= 1 { 0.0 } else { lane as f32 / (lane_count - 1) as f32 };
+  let low = (0.32, 0.88, 0.98);
+  let high = (0.78, 0.52, 1.0);
+  [low.0 + (high.0 - low.0) * t, low.1 + (high.1 - low.1) * t, low.2 + (high.2 - low.2) * t]
+}
+
+/// Shared overlay state for the detailed settings window. It can be opened
+/// from the menu or from the pause screen; the analysis section is hidden in
+/// the latter because it would invalidate the running chart.
+#[derive(Resource, Default)]
+pub struct SettingsPanel {
+  pub open: bool,
+  pub from_pause: bool,
+  pub confirm_reset: bool,
+}
+
+/// Sections of the dedicated appearance / preview page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewSection {
+  #[default]
+  Interface,
+  Background,
+  Lanes,
+  Notes,
+  Display,
+}
+
+impl PreviewSection {
+  pub const ALL: [(Self, &'static str); 5] = [(Self::Interface, "界面"), (Self::Background, "背景"), (Self::Lanes, "音符列"), (Self::Notes, "音符"), (Self::Display, "游玩显示")];
+}
+
+/// State of the dedicated appearance / preview page. Like [`SettingsPanel`] it
+/// can be opened from the menu or over a paused song. The page is rendered by
+/// the real gameplay pipeline, so it owns no visual state of its own.
+#[derive(Resource, Default)]
+pub struct PreviewPanel {
+  pub open: bool,
+  pub from_pause: bool,
+  pub section: PreviewSection,
+  /// Lane currently waiting for a keyboard press to bind.
+  pub listening: Option<usize>,
+  /// Collapse the controls so the rendered playfield fills the whole window.
+  pub compact: bool,
+  /// Waiting for confirmation before restoring every option's default.
+  pub confirm_reset: bool,
+  /// Fire one test hit on the next frame; used by the screenshot CLI.
+  pub auto_test: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunResult {
+  pub title: String,
+  pub difficulty: u8,
+  pub score: u64,
+  pub perfect: u32,
+  pub good: u32,
+  pub normal: u32,
+  pub miss: u32,
+  pub max_combo: u32,
+  pub notes: u32,
+  pub accuracy: f32,
+  pub full_combo: bool,
+  pub rate: f32,
+  /// Mean signed residual press error in milliseconds; `None` for autoplay or
+  /// when no timed press was made.
+  pub average_offset_ms: Option<f32>,
+  /// Best score stored for this song before this run.
+  pub best_score: Option<u64>,
+}
+
+/// Accuracy grade shared by the result screen and the compact history list.
+pub fn grade(accuracy: f32, full_combo: bool) -> &'static str {
+  if full_combo && accuracy >= 0.99 {
+    "SSS"
+  } else if accuracy >= 0.975 {
+    "SS"
+  } else if accuracy >= 0.95 {
+    "S"
+  } else if accuracy >= 0.9 {
+    "A"
+  } else if accuracy >= 0.85 {
+    "B"
+  } else if accuracy >= 0.75 {
+    "C"
+  } else if accuracy >= 0.5 {
+    "D"
+  } else if accuracy >= 0.25 {
+    "E"
+  } else {
+    "F"
+  }
+}
+
+impl RunResult {
+  pub fn grade(&self) -> &'static str { grade(self.accuracy, self.full_combo) }
+}
+
+enum LoadMsg {
+  Progress(f32, String),
+  Finished(Result<LoadedMedia, String>),
+}
+
+struct LoadJob {
+  rx: Mutex<Receiver<LoadMsg>>,
+}
+
+#[derive(Resource)]
+pub struct AppData {
+  pub params: Params,
+  pub appearance: Appearance,
+  pub media: Option<LoadedMedia>,
+  pub chart: Option<chart::Chart>,
+  pub progress: f32,
+  pub status: String,
+  pub error: Option<String>,
+  pub dirty: bool,
+  pub result: Option<RunResult>,
+  pub autoplay: bool,
+  /// Text shown in the detailed settings background path editor.
+  pub background_input: String,
+  /// Content hash of the loaded media, used to find its per-song data.
+  pub song_hash: Option<u64>,
+  /// Saved chart presets and play history for the loaded song.
+  pub song: SongData,
+  /// Index of the chart preset currently loaded from [`AppData::song`].
+  pub chart_index: Option<usize>,
+  /// Name typed into the "save chart preset" field.
+  pub chart_name_input: String,
+  /// Last per-song save failure, shown in the settings panel.
+  pub song_error: Option<String>,
+  pub layers: Layers,
+  pub origins: HashMap<Field, Origin>,
+  load: Option<LoadJob>,
+}
+
+impl AppData {
+  pub fn new(options: &StartOptions) -> Self {
+    let settings = crate::config::load_settings().unwrap_or_default();
+    let layers = Layers::new(&settings.params, &settings.appearance);
+    let origins = layers.infer_origins(&settings.params, &settings.appearance);
+    let mut data = Self { params: settings.params, appearance: settings.appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, layers, origins, load: None };
+    data.background_input = data.appearance.background_path.clone();
+    if options.autoplay {
+      data.params.autoplay = true;
+      data.mark_manual(Field::Autoplay);
+    }
+    if let Some(level) = options.difficulty {
+      data.set_difficulty(level);
+    }
+    if let Some(rate) = options.rate {
+      data.params.rate = rate.clamp(0.5, 2.0);
+      data.mark_manual(Field::Rate);
+    }
+    if options.demo {
+      data.begin_demo();
+    } else if let Some(path) = &options.path {
+      data.begin_load(path.clone());
+    }
+    data
+  }
+
+  pub fn begin_demo(&mut self) {
+    self.progress = 0.0;
+    self.error = None;
+    self.status = "正在合成演示曲目…".into();
+    self.load = Some(spawn_job("demo-load", move |send| {
+      let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
+      Ok(demo_media(&mut progress))
+    }));
+  }
+
+  pub fn begin_load(&mut self, path: PathBuf) {
+    self.progress = 0.0;
+    self.error = None;
+    self.status = format!("正在载入 {}…", path.file_name().map_or_else(|| "媒体".into(), |s| s.to_string_lossy().into_owned()));
+    self.load = Some(spawn_job("media-load", move |send| {
+      let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
+      load(&path, &mut progress)
+    }));
+  }
+
+  pub fn is_loading(&self) -> bool { self.load.is_some() }
+
+  pub fn poll(&mut self) {
+    let mut messages = Vec::new();
+    if let Some(job) = &self.load {
+      let rx = job.rx.lock().expect("load receiver poisoned");
+      loop {
+        match rx.try_recv() {
+        Ok(message) => messages.push(message),
+        Err(TryRecvError::Empty) => break,
+        Err(TryRecvError::Disconnected) => break,
+        }
+      }
+    }
+    let mut finished = false;
+    for message in messages {
+      match message {
+      LoadMsg::Progress(p, status) => {
+        self.progress = p;
+        self.status = status;
+      }
+      LoadMsg::Finished(result) => {
+        finished = true;
+        self.progress = 1.0;
+        match result {
+        Ok(media) => {
+          self.params.merge_channels = self.params.merge_channels.clamp(1, media.info.audio_channels.min(8));
+          self.status = format!("已载入：{}", media.info.title);
+          self.error = None;
+          let (hash, title) = (media.hash, media.info.title.clone());
+          self.media = Some(media);
+          self.open_song(hash, &title);
+          self.regenerate();
+        }
+        Err(error) => {
+          self.error = Some(error);
+          self.status = "载入失败".into();
+        }
+        }
+      }
+      }
+    }
+    if finished {
+      self.load = None;
+    }
+  }
+
+  pub fn regenerate(&mut self) {
+    self.dirty = false;
+    let generated = self.media.as_ref().map(|media| chart::generate(&media.analysis, &self.params));
+    self.chart = generated;
+  }
+
+  pub fn ensure_chart(&mut self) {
+    if self.chart.is_none() || self.dirty {
+      self.regenerate();
+    }
+  }
+
+  pub fn max_source_channels(&self) -> usize { self.media.as_ref().map_or(6, |m| m.info.audio_channels.clamp(1, 8)) }
+
+  pub fn source_channels(&self) -> usize { self.media.as_ref().map_or(2, |m| m.info.audio_channels) }
+
+  /// Restores every tunable parameter and every appearance option, keeping the
+  /// loaded media, per-song presets and play history untouched.
+  pub fn reset_settings(&mut self) {
+    self.params = Params::default();
+    self.appearance = Appearance::default();
+    self.layers.chart = None;
+    self.chart_index = None;
+    self.refresh_default_chart();
+    self.layers.manual = self.current_snapshot();
+    self.origins.clear();
+    for &field in Field::ALL {
+      self.origins.insert(field, Origin::Default);
+    }
+    self.background_input.clone_from(&self.appearance.background_path);
+    self.dirty = true;
+  }
+}
+
+fn spawn_job<F>(name: &str, work: F) -> LoadJob
+where F: FnOnce(&mut dyn FnMut(LoadMsg)) -> Result<LoadedMedia, String> + Send + 'static {
+  let (tx, rx) = channel();
+  std::thread::Builder::new()
+    .name(name.into())
+    .spawn(move || {
+      let mut send = |message| {
+        let _ = tx.send(message);
+      };
+      let result = work(&mut send);
+      let _ = tx.send(LoadMsg::Finished(result));
+    })
+    .expect("failed to spawn media loader");
+  LoadJob { rx: Mutex::new(rx) }
+}
+
+/// A file chosen from the external picker.
+pub enum PickedFile {
+  Media(PathBuf),
+  Background(PathBuf),
+}
+
+#[derive(Resource, Default)]
+pub struct FilePicker {
+  media: Mutex<Option<Receiver<PathBuf>>>,
+  background: Mutex<Option<Receiver<PathBuf>>>,
+}
+
+impl FilePicker {
+  pub fn open(&self) { open_picker(&self.media, "选择音频或视频", "file-picker"); }
+
+  pub fn open_background(&self) { open_picker(&self.background, "选择背景图片、动图或视频", "background-picker"); }
+
+  fn poll(&self) -> Option<PickedFile> {
+    if let Some(path) = poll_slot(&self.background) {
+      return Some(PickedFile::Background(path));
+    }
+    poll_slot(&self.media).map(PickedFile::Media)
+  }
+}
+
+fn open_picker(slot: &Mutex<Option<Receiver<PathBuf>>>, title: &'static str, name: &'static str) {
+  let (tx, rx) = channel();
+  if let Ok(mut slot) = slot.lock() {
+    *slot = Some(rx);
+  }
+  std::thread::Builder::new()
+    .name(name.into())
+    .spawn(move || {
+      let output = std::process::Command::new("zenity").args(["--file-selection", &format!("--title={title}"), "--separator=\n"]).output();
+      if let Ok(output) = output
+        && output.status.success()
+      {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !path.is_empty() {
+          let _ = tx.send(PathBuf::from(path));
+        }
+      }
+    })
+    .ok();
+}
+
+fn poll_slot(slot: &Mutex<Option<Receiver<PathBuf>>>) -> Option<PathBuf> {
+  let mut slot = slot.lock().ok()?;
+  let rx = slot.as_ref()?;
+  match rx.try_recv() {
+  Ok(path) => {
+    *slot = None;
+    Some(path)
+  }
+  Err(TryRecvError::Empty) => None,
+  Err(TryRecvError::Disconnected) => {
+    *slot = None;
+    None
+  }
+  }
+}
+
+pub fn poll_load(mut data: ResMut<AppData>, options: Res<StartOptions>, mut next: ResMut<NextState<Screen>>, mut started: Local<bool>) {
+  data.poll();
+  if options.auto_start && !*started && !data.is_loading() && data.media.is_some() {
+    *started = true;
+    data.ensure_chart();
+    next.set(Screen::Game);
+  }
+}
+
+pub fn poll_picker(picker: Res<FilePicker>, mut data: ResMut<AppData>) {
+  match picker.poll() {
+  Some(PickedFile::Media(path)) => data.begin_load(path),
+  Some(PickedFile::Background(path)) => {
+    let path = path.to_string_lossy().into_owned();
+    data.background_input.clone_from(&path);
+    data.appearance.background_path = path;
+    data.mark_manual(Field::BackgroundPath);
+  }
+  None => {}
+  }
+}
+
+/// Writes settings a short moment after the last change, so dragging a slider
+/// does not hammer the disk on every frame.
+#[derive(Resource, Default)]
+pub struct ConfigSync {
+  snapshot: String,
+  debounce: f32,
+  pub error: Option<String>,
+}
+
+pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
+  let settings = Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone() };
+  let Ok(encoded) = serde_json::to_string(&settings) else { return };
+  if encoded == sync.snapshot {
+    sync.debounce = 0.0;
+    return;
+  }
+  if sync.debounce <= 0.0 {
+    sync.debounce = 0.6;
+  }
+  sync.debounce -= time.delta_secs();
+  if sync.debounce > 0.0 {
+    return;
+  }
+  match crate::config::save_settings(&settings) {
+  Ok(()) => {
+    sync.snapshot = encoded;
+    sync.error = None;
+  }
+  Err(error) => sync.error = Some(error),
+  }
+}
+
+/// Smoothed frames per second used by the HUD.
+#[derive(Resource, Default)]
+pub struct FpsCounter {
+  pub smoothed: f32,
+}
+
+pub fn update_fps(time: Res<Time>, mut fps: ResMut<FpsCounter>) {
+  let dt = time.delta_secs();
+  if dt > 1e-6 {
+    let instant = 1.0 / dt;
+    fps.smoothed = if fps.smoothed <= 0.0 { instant } else { fps.smoothed * 0.9 + instant * 0.1 };
+  }
+}
+
+pub fn handle_drops(mut reader: MessageReader<FileDragAndDrop>, mut data: ResMut<AppData>, screen: Res<State<Screen>>) {
+  if *screen.get() != Screen::Menu {
+    return;
+  }
+  for event in reader.read() {
+    if let FileDragAndDrop::DroppedFile { path_buf, .. } = event {
+      data.begin_load(path_buf.clone());
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn lane_key_override_falls_back_to_the_default_layout() {
+    let mut appearance = Appearance::default();
+    assert_eq!(appearance.lane_key(0, 4), KeyCode::KeyD);
+    assert_eq!(appearance.lane_key(1, 4), KeyCode::KeyF);
+    appearance.set_lane_key(0, KeyCode::KeyA);
+    assert_eq!(appearance.lane_key(0, 4), KeyCode::KeyA);
+    appearance.clear_lane_key(0);
+    assert_eq!(appearance.lane_key(0, 4), KeyCode::KeyD);
+  }
+
+  #[test]
+  fn one_lane_color_override_keeps_the_other_palette_colors() {
+    let mut appearance = Appearance::default();
+    let first = appearance.lane_color(0, 4);
+    appearance.lane_colors.set_override(3, [1.0, 0.0, 0.0]);
+    assert_eq!(appearance.lane_color(3, 4), [1.0, 0.0, 0.0]);
+    assert_eq!(appearance.lane_color(0, 4), first);
+    assert_eq!(appearance.lane_color(0, 4), lane_palette(0, 4));
+  }
+
+  #[test]
+  fn legacy_lane_color_arrays_still_deserialize() {
+    let appearance: Appearance = serde_json::from_str(r#"{"lane_colors":[[0.1,0.2,0.3],null]}"#).unwrap();
+    assert_eq!(appearance.lane_colors.overrides, vec![Some([0.1, 0.2, 0.3]), None]);
+    assert_eq!(appearance.lane_colors.solid, None);
+    assert_eq!(appearance.note_colors, LaneColorSet::default());
+  }
+
+  #[test]
+  fn note_kind_solid_color_overrides_per_lane_colors() {
+    let mut appearance = Appearance::default();
+    let lane_color = appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit);
+    appearance.note_hit_colors.solid = Some([0.9, 0.1, 0.2]);
+    assert_eq!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
+    assert_ne!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), lane_color);
+    assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Pass), appearance.note_color(0, 4));
+    appearance.note_hit_colors.clear();
+    assert_eq!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), lane_color);
+  }
+
+  #[test]
+  fn note_kind_and_lane_colors_compose_per_note() {
+    let mut appearance = Appearance::default();
+    appearance.note_colors.set_override(1, [0.1, 0.2, 0.3]);
+    appearance.note_hit_colors.solid = Some([0.9, 0.1, 0.2]);
+    appearance.note_hold_colors.set_override(1, [0.3, 0.9, 0.4]);
+    // Hit is solid everywhere, hold is custom only in lane 1, pass follows lanes.
+    assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
+    assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
+    assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Hold), [0.3, 0.9, 0.4]);
+    assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Pass), [0.1, 0.2, 0.3]);
+    assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Hold), appearance.note_color(0, 4));
+  }
+
+  #[test]
+  fn legacy_note_kind_colors_are_read_into_the_sets() {
+    let appearance: Appearance = serde_json::from_str(r#"{"note_pass_color":[0.1,0.2,0.3],"note_hit_color":[0.4,0.5,0.6],"note_hold_color":null}"#).unwrap();
+    assert_eq!(appearance.legacy_note_pass_color, Some([0.1, 0.2, 0.3]));
+    assert_eq!(appearance.legacy_note_hit_color, Some([0.4, 0.5, 0.6]));
+    assert_eq!(appearance.legacy_note_hold_color, None);
+    assert!(appearance.note_pass_colors.is_auto());
+  }
+
+  #[test]
+  fn lane_color_categories_are_independent_and_support_solid_colors() {
+    let mut appearance = Appearance::default();
+    appearance.note_colors.set_override(1, [0.1, 0.2, 0.3]);
+    assert_eq!(appearance.note_color(1, 4), [0.1, 0.2, 0.3]);
+    assert_ne!(appearance.lane_color(1, 4), [0.1, 0.2, 0.3]);
+    appearance.key_colors.solid = Some([0.9, 0.8, 0.7]);
+    assert_eq!(appearance.key_color(3, 4), [0.9, 0.8, 0.7]);
+    assert_eq!(appearance.key_color(0, 4), [0.9, 0.8, 0.7]);
+  }
+}

@@ -1,0 +1,180 @@
+//! Media probing and ffmpeg decoding.
+//!
+//! Video is never decoded here: the renderer pulls frames from ffmpeg directly.
+//! Audio is decoded to interleaved f32 at a fixed analysis rate so the STFT and
+//! the gameplay clock share the same time base.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{Analysis, analyze_with_progress};
+
+pub const DECODE_RATE: u32 = 48_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MediaInfo {
+  pub path: PathBuf,
+  pub title: String,
+  pub duration: f32,
+  pub audio_channels: usize,
+  pub sample_rate: u32,
+  pub has_video: bool,
+  pub width: u32,
+  pub height: u32,
+  pub fps: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedMedia {
+  pub info: MediaInfo,
+  pub analysis: Analysis,
+  /// Interleaved stereo samples ready for rodio.
+  pub stereo: Vec<f32>,
+  /// Median-loudness normalization gain computed from [`LoadedMedia::stereo`].
+  pub balance_gain: f32,
+  /// Content hash used as the per-song configuration index.
+  pub hash: u64,
+}
+
+impl LoadedMedia {
+  pub fn duration(&self) -> f32 { self.info.duration.max(self.analysis.duration) }
+}
+
+/// Probes streams with ffprobe. Returns the first real audio stream's layout.
+pub fn probe(path: &Path) -> Result<MediaInfo, String> {
+  let output = Command::new("ffprobe").args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"]).arg(path).output().map_err(|error| format!("无法运行 ffprobe：{error}"))?;
+  if !output.status.success() {
+    return Err(format!("ffprobe 读取失败：{}", String::from_utf8_lossy(&output.stderr).trim()));
+  }
+  let json: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|error| format!("ffprobe JSON 解析失败：{error}"))?;
+  let streams = json["streams"].as_array().ok_or("ffprobe 输出缺少 streams")?;
+  let audio = streams.iter().find(|s| s["codec_type"] == "audio").ok_or("该文件没有音频轨道")?;
+  let video = streams.iter().find(|s| s["codec_type"] == "video" && s["disposition"]["attached_pic"].as_i64().unwrap_or(0) == 0 && s["width"].as_u64().unwrap_or(0) > 0);
+
+  let duration = json["format"]["duration"].as_str().and_then(|s| s.parse::<f32>().ok()).or_else(|| audio["duration"].as_str().and_then(|s| s.parse::<f32>().ok())).unwrap_or(0.0);
+  let title = json["format"]["tags"]["title"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "未命名".into()));
+
+  Ok(MediaInfo {
+    path: path.to_path_buf(),
+    title,
+    duration,
+    audio_channels: audio["channels"].as_u64().unwrap_or(2).clamp(1, 8) as usize,
+    sample_rate: audio["sample_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(DECODE_RATE),
+    has_video: video.is_some(),
+    width: video.and_then(|v| v["width"].as_u64()).unwrap_or(0) as u32,
+    height: video.and_then(|v| v["height"].as_u64()).unwrap_or(0) as u32,
+    fps: video.and_then(|v| v["avg_frame_rate"].as_str()).map(parse_rate).filter(|f| *f > 0.1).unwrap_or(30.0),
+  })
+}
+
+fn parse_rate(text: &str) -> f32 {
+  let mut parts = text.split('/');
+  let numerator = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+  let denominator = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+  if denominator > 0.0 { numerator / denominator } else { 0.0 }
+}
+
+/// Decodes the first audio stream to interleaved f32 at 48 kHz.
+pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
+  let output = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"]).output().map_err(|error| format!("无法运行 ffmpeg：{error}"))?;
+  if !output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    return Err(format!("音频解码失败：{}", stderr.trim().chars().take(400).collect::<String>()));
+  }
+  if output.stdout.len() < 4 {
+    return Err("解码结果为空".into());
+  }
+  let mut samples = Vec::with_capacity(output.stdout.len() / 4);
+  for chunk in output.stdout.chunks_exact(4) {
+    samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+  }
+  let usable = samples.len() - samples.len() % channels.max(1);
+  samples.truncate(usable);
+  Ok(samples)
+}
+
+/// Downmixes arbitrary channel layouts to stereo for playback.
+pub fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
+  let channels = channels.max(1);
+  if channels == 1 {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+      out.extend([s, s]);
+    }
+    return out;
+  }
+  if channels == 2 {
+    return samples.to_vec();
+  }
+  let frames = samples.len() / channels;
+  let mut out = Vec::with_capacity(frames * 2);
+  for frame in samples.chunks_exact(channels) {
+    let mut left = frame[0];
+    let mut right = frame[1];
+    for (channel, &sample) in frame.iter().enumerate().skip(2) {
+      match channel {
+      2 => {
+        left += sample * 0.5;
+        right += sample * 0.5;
+      }
+      3 => {}
+      c if c % 2 == 0 => left += sample * 0.6,
+      _ => right += sample * 0.6,
+      }
+    }
+    out.push((left * 0.55).clamp(-1.0, 1.0));
+    out.push((right * 0.55).clamp(-1.0, 1.0));
+  }
+  out
+}
+
+/// Probe, decode, analyze and prepare playback samples in one blocking call.
+pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMedia, String> {
+  progress(0.01, "计算文件哈希…");
+  let hash = crate::song::hash_file(path)?;
+  progress(0.02, "读取媒体信息…");
+  let info = probe(path)?;
+  progress(0.06, "解码音频…");
+  let samples = decode_audio(path, info.audio_channels)?;
+  progress(0.15, "分析频谱…");
+  let mut analysis_progress = |p: f32| progress(0.15 + p * 0.8, "分析频谱…");
+  let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);
+  let stereo = to_stereo(&samples, info.audio_channels);
+  let balance_gain = crate::audio::balance_gain(&stereo);
+  progress(1.0, "就绪");
+  Ok(LoadedMedia { info, analysis, stereo, balance_gain, hash })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parses_ntsc_rates() {
+    assert!((parse_rate("30000/1001") - 29.97).abs() < 0.01);
+    assert!((parse_rate("25/1") - 25.0).abs() < 1e-6);
+    assert_eq!(parse_rate("0/0"), 0.0);
+  }
+
+  #[test]
+  fn mono_becomes_dual_channel() {
+    let stereo = to_stereo(&[0.25, -0.5], 1);
+    assert_eq!(stereo, vec![0.25, 0.25, -0.5, -0.5]);
+  }
+
+  #[test]
+  fn stereo_is_preserved() {
+    let input = vec![0.1, 0.2, 0.3, 0.4];
+    assert_eq!(to_stereo(&input, 2), input);
+  }
+
+  #[test]
+  fn surround_downmix_is_finite() {
+    let input: Vec<f32> = (0..6 * 100).map(|i| (i % 17) as f32 / 17.0 - 0.5).collect();
+    let stereo = to_stereo(&input, 6);
+    assert_eq!(stereo.len(), 200);
+    assert!(stereo.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+  }
+}

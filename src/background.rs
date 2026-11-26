@@ -1,0 +1,237 @@
+//! Default background shown behind the menu and gameplay.
+//!
+//! The bundled image is used unless the user points the setting at another
+//! image, animated GIF or video. Custom sources are decoded through ffmpeg and
+//! looped, so all supported kinds share one pipeline.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::time::Instant;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use crate::app::AppData;
+use crate::textures::Textures;
+use crate::video::VideoState;
+
+/// Configured when the background field still points at the bundled image.
+pub const DEFAULT_BACKGROUND_PATH: &str = "assets/backgrounds/default.jpg";
+/// Fixed dimming for image / custom backgrounds. The old brightness option is
+/// gone, but the bundled art stays comfortably behind the UI.
+pub const BACKGROUND_BRIGHTNESS: f32 = 0.32;
+const IMAGE_SIZE: Vec2 = Vec2::new(1920.0, 1084.0);
+const BACKGROUND_Z: f32 = -980.0;
+const CUSTOM_Z: f32 = -970.0;
+const FALLBACK_AREA: Vec2 = Vec2::new(1280.0, 800.0);
+const CUSTOM_WIDTH: u32 = 1280;
+const CUSTOM_HEIGHT: u32 = 720;
+const CUSTOM_FPS: f32 = 30.0;
+
+#[derive(Component)]
+pub struct DefaultBackground;
+
+/// Absolute path of the bundled background in this installation.
+pub fn bundled_default_path() -> &'static Path {
+  static PATH: OnceLock<PathBuf> = OnceLock::new();
+  PATH.get_or_init(|| {
+    let current = std::env::current_dir().ok().map(|directory| directory.join(DEFAULT_BACKGROUND_PATH)).filter(|path| path.is_file());
+    current.unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_BACKGROUND_PATH))
+  })
+}
+
+/// True when `path` names the bundled default image (the default setting). An
+/// empty path is *not* the bundled default; it means a transparent background.
+pub fn is_bundled_default(path: &str) -> bool {
+  let path = path.trim();
+  if path.is_empty() {
+    return false;
+  }
+  path == DEFAULT_BACKGROUND_PATH || Path::new(path) == bundled_default_path()
+}
+
+/// Spawns the bundled background sprite once; the image itself streams in via
+/// the asset server. Custom backgrounds live in [`CustomBackground`].
+pub fn spawn_background(mut commands: Commands, textures: Res<Textures>) { commands.spawn((Sprite { image: textures.background.clone(), custom_size: Some(IMAGE_SIZE), color: Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS), ..default() }, Transform::from_xyz(0.0, 0.0, BACKGROUND_Z), DefaultBackground)); }
+
+/// Returns a size that covers `area` while preserving `aspect`.
+pub fn cover_size(area: Vec2, aspect: f32) -> Vec2 {
+  let aspect = aspect.max(0.01);
+  if area.x / area.y.max(0.01) > aspect { Vec2::new(area.x, area.x / aspect) } else { Vec2::new(area.y * aspect, area.y) }
+}
+
+fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
+  projections
+    .iter()
+    .find_map(|projection| match projection {
+    Projection::Orthographic(ortho) => Some(ortho.area.size()),
+    _ => None,
+    })
+    .filter(|size| size.x > 1.0 && size.y > 1.0)
+    .unwrap_or(FALLBACK_AREA)
+}
+
+/// Keeps the bundled background centered, covering the current camera area,
+/// and hides it when disabled, when a video is playing, or when a custom
+/// background has produced a frame.
+pub fn update_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), With<DefaultBackground>>) {
+  let area = camera_area(&projections);
+  let enabled = is_bundled_default(&data.appearance.background_path) && !video.show() && !custom.show();
+  for (mut sprite, mut visibility) in &mut backgrounds {
+    sprite.custom_size = Some(IMAGE_SIZE * (area.x / IMAGE_SIZE.x).max(area.y / IMAGE_SIZE.y));
+    sprite.color = Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS);
+    *visibility = if enabled { Visibility::Visible } else { Visibility::Hidden };
+  }
+}
+
+struct ActiveBackground {
+  child: Child,
+  frames: Receiver<Vec<u8>>,
+  texture: Handle<Image>,
+  sprite: Entity,
+  started: Instant,
+  next_index: u64,
+  visible: bool,
+}
+
+impl Drop for ActiveBackground {
+  fn drop(&mut self) {
+    let _ = self.child.kill();
+    let _ = self.child.wait();
+  }
+}
+
+/// Non-send resource owning the optional custom background decoder.
+#[derive(Default)]
+pub struct CustomBackground {
+  requested: Option<PathBuf>,
+  active: Option<ActiveBackground>,
+  pub message: Option<String>,
+}
+
+impl CustomBackground {
+  pub fn show(&self) -> bool { self.active.as_ref().is_some_and(|active| active.visible) }
+
+  fn stop(&mut self, commands: &mut Commands) {
+    if let Some(active) = self.active.take() {
+      commands.entity(active.sprite).despawn();
+    }
+  }
+
+  fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf) {
+    let Some((child, frames)) = spawn_ffmpeg(&path) else {
+      self.message = Some(format!("无法打开背景：{}", path.display()));
+      return;
+    };
+    let texture = images.add(Image::new(Extent3d { width: CUSTOM_WIDTH, height: CUSTOM_HEIGHT, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (CUSTOM_WIDTH * CUSTOM_HEIGHT * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(1280.0, 720.0)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
+    self.active = Some(ActiveBackground { child, frames, texture, sprite, started: Instant::now(), next_index: 0, visible: false });
+    self.message = None;
+  }
+
+  fn update_frames(&mut self, images: &mut Assets<Image>, area: Vec2, enabled: bool, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+    let Some(active) = &mut self.active else { return };
+    let target = (active.started.elapsed().as_secs_f32() * CUSTOM_FPS) as u64;
+    let mut newest = None;
+    loop {
+      if active.next_index > target {
+        break;
+      }
+      match active.frames.try_recv() {
+      Ok(frame) => {
+        active.next_index += 1;
+        newest = Some(frame);
+      }
+      Err(TryRecvError::Empty) => break,
+      Err(TryRecvError::Disconnected) => {
+        active.next_index = target + 1;
+        break;
+      }
+      }
+    }
+    if let Some(frame) = newest
+      && let Some(mut image) = images.get_mut(&active.texture)
+    {
+      image.data = Some(frame);
+      active.visible = true;
+    }
+    let visible = enabled && active.visible;
+    if let Ok((mut sprite, mut visibility)) = sprites.get_mut(active.sprite) {
+      sprite.custom_size = Some(cover_size(area, CUSTOM_WIDTH as f32 / CUSTOM_HEIGHT as f32));
+      sprite.color = Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS);
+      *visibility = if visible { Visibility::Visible } else { Visibility::Hidden };
+    }
+  }
+}
+
+#[derive(Component)]
+pub struct CustomBackgroundSprite;
+
+/// Applies the configured background path and advances the custom frame stream.
+pub fn update_custom_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+  let desired = {
+    let path = data.appearance.background_path.trim();
+    (!path.is_empty() && !is_bundled_default(path)).then(|| PathBuf::from(path))
+  };
+  if desired != custom.requested {
+    custom.stop(&mut commands);
+    custom.requested = desired.clone();
+    if let Some(path) = desired {
+      custom.start(&mut commands, &mut images, path);
+    }
+  }
+  let area = camera_area(&projections);
+  let enabled = !video.show();
+  custom.update_frames(&mut images, area, enabled, &mut sprites);
+}
+
+fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
+  let filter = format!("scale={CUSTOM_WIDTH}:{CUSTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CUSTOM_WIDTH}:{CUSTOM_HEIGHT}");
+  let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).unwrap_or_default();
+  let static_image = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "ico"].contains(&extension.as_str());
+  let mut command = Command::new("ffmpeg");
+  command.args(["-v", "error", "-nostdin"]);
+  if static_image {
+    command.args(["-loop", "1"]);
+  } else {
+    command.args(["-stream_loop", "-1"]);
+  }
+  let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+  let mut stdout = child.stdout.take()?;
+  let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(6);
+  let frame_bytes = (CUSTOM_WIDTH * CUSTOM_HEIGHT * 4) as usize;
+  std::thread::Builder::new()
+    .name("background-frames".into())
+    .spawn(move || {
+      loop {
+        let mut frame = vec![0; frame_bytes];
+        if stdout.read_exact(&mut frame).is_err() {
+          break;
+        }
+        if tx.send(frame).is_err() {
+          break;
+        }
+      }
+    })
+    .ok()?;
+  Some((child, rx))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn bundled_default_is_recognized_but_empty_is_transparent() {
+    assert!(is_bundled_default(DEFAULT_BACKGROUND_PATH));
+    assert!(!is_bundled_default(""));
+    assert!(!is_bundled_default("  "));
+    assert!(!is_bundled_default("/tmp/another-wallpaper.png"));
+    assert!(bundled_default_path().ends_with(DEFAULT_BACKGROUND_PATH));
+  }
+}

@@ -1,0 +1,19 @@
+//! BeatForge: turn audio into a rhythm-game chart, then play it.
+
+pub mod analysis;
+pub mod app;
+pub mod audio;
+pub mod background;
+pub mod beat;
+pub mod chart;
+pub mod config;
+pub mod demo;
+pub mod difficulty;
+pub mod game;
+pub mod input;
+pub mod loader;
+pub mod song;
+pub mod textures;
+pub mod tuning;
+pub mod ui;
+pub mod video;

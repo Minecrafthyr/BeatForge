@@ -1,0 +1,593 @@
+//! Dedicated appearance / preview page.
+//!
+//! Every option that changes what the player sees lives here: tints, panels,
+//! text contrast, background, lane appearance and colors, note-type colors,
+//! gameplay HUD visibility and hit feedback. The preview is not a drawing of
+//! the game: it *is* the gameplay renderer (same sprites, textures, clock and
+//! update systems) filling the whole window, with these controls docked over
+//! it. Hit effects and sounds are tried through the same gameplay paths.
+
+use super::*;
+use crate::app::{HitEffect, LaneColorSet, LaneStyle, PreviewSection};
+use crate::chart::NoteKind;
+use crate::game::Gameplay;
+use crate::{background, input};
+
+const TIP_HIT_TEST: Tip = Tip::new("打击效果测试", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
+
+#[derive(Clone, Copy)]
+enum ColorKind {
+  Background,
+  Note,
+  Key,
+}
+
+impl ColorKind {
+  fn field(self) -> Field {
+    match self {
+    Self::Background => Field::LaneBgColors,
+    Self::Note => Field::LaneNoteColors,
+    Self::Key => Field::LaneKeyColors,
+    }
+  }
+
+  fn tip(self) -> &'static Tip {
+    match self {
+    Self::Background => &TIP_LANE_BG_COLOR,
+    Self::Note => &TIP_LANE_NOTE_COLOR,
+    Self::Key => &TIP_LANE_KEY_COLOR,
+    }
+  }
+
+  fn get(self, appearance: &mut Appearance) -> &mut LaneColorSet {
+    match self {
+    Self::Background => &mut appearance.lane_colors,
+    Self::Note => &mut appearance.note_colors,
+    Self::Key => &mut appearance.key_colors,
+    }
+  }
+}
+
+fn color_bytes(color: [f32; 3]) -> [u8; 3] { [(color[0] * 255.0) as u8, (color[1] * 255.0) as u8, (color[2] * 255.0) as u8] }
+
+fn color_floats(color: [u8; 3]) -> [f32; 3] { [color[0] as f32 / 255.0, color[1] as f32 / 255.0, color[2] as f32 / 255.0] }
+
+fn kind_field(kind: NoteKind) -> Field {
+  match kind {
+  NoteKind::Pass => Field::NotePassColors,
+  NoteKind::Hit => Field::NoteHitColors,
+  NoteKind::Hold => Field::NoteHoldColors,
+  }
+}
+
+/// Closes the page, committing a path edit made in the background tab.
+fn close_preview(data: &mut AppData, panel: &mut PreviewPanel) {
+  let path = data.background_input.trim().to_owned();
+  if path != data.appearance.background_path {
+    data.appearance.background_path.clone_from(&path);
+    data.background_input = path;
+    data.mark_manual(Field::BackgroundPath);
+  }
+  panel.open = false;
+  panel.listening = None;
+  panel.confirm_reset = false;
+  panel.auto_test = false;
+  if !panel.from_pause && data.dirty {
+    data.regenerate();
+  }
+}
+
+pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, audio: NonSend<AudioEngine>, mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>) {
+  if !panel.open {
+    return;
+  }
+  let Ok(ctx) = contexts.ctx_mut() else { return };
+  reset_zoom(ctx);
+  apply_contrast_style(ctx, &data.appearance);
+  let typing = ctx.egui_wants_keyboard_input();
+
+  let mut escape_consumed = false;
+  let mut bound_this_frame = false;
+  if let Some(lane) = panel.listening {
+    let pressed: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
+    if let Some(&key) = pressed.first() {
+      if key == KeyCode::Escape {
+        panel.listening = None;
+        escape_consumed = true;
+        consume_key_events(ctx);
+      } else if input::key_name(key).is_some() {
+        data.appearance.set_lane_key(lane, key);
+        data.mark_manual(Field::LaneKeys);
+        panel.listening = None;
+        bound_this_frame = true;
+        consume_key_events(ctx);
+      }
+    }
+  }
+
+  // Turn lane keys into real gameplay hit feedback and keep the receptors lit.
+  let mut tests = Vec::new();
+  if let Some(game) = game.as_deref_mut() {
+    let lanes = game.preview_lane_count();
+    if !typing && panel.listening.is_none() {
+      for lane in 0..lanes {
+        let Some(key) = game.preview_lane_key(lane) else { continue };
+        game.preview_pressed(lane, keys.pressed(key));
+        if !bound_this_frame && keys.just_pressed(key) {
+          tests.push(lane);
+        }
+      }
+    }
+  }
+  if panel.auto_test {
+    panel.auto_test = false;
+    tests.push(data.params.total_lanes().clamp(1, 8) / 2);
+  }
+
+  let background_message = custom.as_deref().and_then(|background| background.message.as_deref());
+  let mut close = false;
+  let mut listen_sound = false;
+
+  if panel.compact {
+    egui::Area::new(egui::Id::new("preview-compact")).fixed_pos(egui::pos2(16.0, 16.0)).show(ctx, |ui| {
+      egui::Frame::new().fill(overlay_black(tint_color(data.appearance.tint, data.appearance.panel_alpha), contrast_floor(&data.appearance))).inner_margin(egui::Margin::same(8)).corner_radius(10).show(ui, |ui| {
+        ui.horizontal(|ui| {
+          if ui.button("显示设置").clicked() {
+            panel.compact = false;
+          }
+          if ui.button("返回").clicked() {
+            close = true;
+          }
+          hint(ui, "按列键试打 · Esc 返回");
+        });
+      });
+    });
+  } else {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new("beatforge-preview")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
+      egui::Frame::new().fill(overlay_black(tint_color(data.appearance.tint, data.appearance.panel_alpha), contrast_floor(&data.appearance))).inner_margin(egui::Margin::same(16)).corner_radius(egui::CornerRadius::ZERO).stroke(egui::Stroke::new(1.0, tint_color(data.appearance.tint, 0.28))).show(ui, |ui| {
+        ui.set_width(430.0);
+        ui.set_min_height((screen.height() - 32.0).max(200.0));
+        ui.horizontal(|ui| {
+          ui.label(egui::RichText::new("外观与预览").size(22.0).strong().color(ACCENT));
+          let info = ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED));
+          info.on_hover_text("整个画面就是实际游戏的渲染结果：同一套贴图、下落、判定线与 HUD，并使用当前曲目自动演示。修改立即生效；按列键或测试按钮可试打，不会记录成绩。");
+          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("返回").clicked() {
+              close = true;
+            }
+            if ui.button("隐藏").clicked() {
+              panel.compact = true;
+            }
+            if ui.button("重置").on_hover_text("恢复所有选项的默认值；谱面设置与游玩历史保留").clicked() {
+              panel.confirm_reset = true;
+            }
+          });
+        });
+        if panel.from_pause {
+          hint(ui, "暂停中 · 实际游戏画面 · 修改立即应用 · Esc 返回");
+        } else {
+          hint(ui, "实际游戏渲染 · 自动演示当前曲目 · Esc 返回");
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+          for (section, label) in PreviewSection::ALL {
+            ui.selectable_value(&mut panel.section, section, egui::RichText::new(label).size(12.0));
+          }
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+          match panel.section {
+          PreviewSection::Interface => interface_tab(ui, &mut data),
+          PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message),
+          PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
+          PreviewSection::Notes => notes_tab(ui, &mut data),
+          PreviewSection::Display => display_tab(ui, &mut data),
+          }
+          ui.add_space(6.0);
+          section_separator(ui);
+          feedback_tab(ui, &mut data, &mut tests, &mut listen_sound);
+        });
+      });
+    });
+  }
+
+  let modal_was_open = panel.confirm_reset;
+  if modal_was_open {
+    let mut confirm = false;
+    let mut cancel = false;
+    let modal = egui::Modal::new(egui::Id::new("beatforge-preview-reset")).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
+      ui.set_max_width(430.0);
+      ui.label(egui::RichText::new("重置所有选项？").size(20.0).strong().color(DANGER));
+      ui.add_space(6.0);
+      ui.label("这会恢复分析、外观、判定、音符列与键位关联的全部默认值。");
+      ui.label("谱面设置与游玩历史会保留；此操作不可撤销。");
+      ui.add_space(12.0);
+      ui.horizontal(|ui| {
+        if ui.button("取消").clicked() {
+          cancel = true;
+        }
+        if ui.add(egui::Button::new(egui::RichText::new("确认重置").strong().color(egui::Color32::from_rgb(30, 8, 12))).fill(DANGER)).clicked() {
+          confirm = true;
+        }
+      });
+    });
+    if modal.should_close() {
+      cancel = true;
+    }
+    if confirm {
+      data.reset_settings();
+      panel.confirm_reset = false;
+    } else if cancel {
+      panel.confirm_reset = false;
+    }
+  }
+
+  let escape = !escape_consumed && panel.listening.is_none() && !typing && !modal_was_open && !panel.confirm_reset && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+  if close || escape {
+    let from_pause = panel.from_pause;
+    close_preview(&mut data, &mut panel);
+    if let Some(game) = game.as_deref_mut() {
+      game.preview = false;
+      game.clear_effects();
+      game.paused = from_pause;
+    }
+    if !from_pause {
+      next.set(Screen::Menu);
+    }
+    return;
+  }
+
+  let hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
+  if listen_sound {
+    audio.play_hit(hit_volume);
+  }
+  if let Some(game) = game.as_deref_mut() {
+    for lane in tests {
+      game.preview_hit(lane);
+    }
+  }
+  ctx.request_repaint();
+}
+
+fn interface_tab(ui: &mut egui::Ui, data: &mut AppData) {
+  heading(ui, "界面");
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::Tint);
+    let mut rgb = color_bytes(data.appearance.tint);
+    let response = ui.color_edit_button_srgb(&mut rgb);
+    explain(&response, &TIP_TINT);
+    if response.changed() {
+      data.appearance.tint = color_floats(rgb);
+      data.mark_manual(Field::Tint);
+    }
+    label_tip(ui, "界面颜色", &TIP_TINT);
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::PanelAlpha);
+    let response = ui.add(egui::Slider::new(&mut data.appearance.panel_alpha, 0.0..=1.0).text("面板不透明度").fixed_decimals(2));
+    explain(&response, &TIP_PANEL_ALPHA);
+    manual_on_change(data, Field::PanelAlpha, &response);
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::TextContrast);
+    label_tip(ui, "文字对比度", &TIP_TEXT_CONTRAST);
+    for (kind, label) in TextContrast::OPTIONS {
+      let response = ui.selectable_value(&mut data.appearance.text_contrast, kind, label);
+      explain(&response, &TIP_TEXT_CONTRAST);
+      manual_on_change(data, Field::TextContrast, &response);
+    }
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::TextBgAlpha);
+    let response = ui.add_enabled(data.appearance.text_contrast == TextContrast::Background, egui::Slider::new(&mut data.appearance.text_background_alpha, 0.1..=0.9).text("文字底色强度").fixed_decimals(2));
+    explain(&response, &TIP_TEXT_BG_ALPHA);
+    manual_on_change(data, Field::TextBgAlpha, &response);
+  });
+  hint(ui, "面板与文字对比度会立即作用于本页、菜单、详细设置与游玩 HUD。");
+}
+
+fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, message: Option<&str>) {
+  heading(ui, "背景");
+  ui.horizontal(|ui| {
+    if source_chip(ui, data, Field::BackgroundPath) {
+      let background = data.appearance.background_path.clone();
+      data.background_input = background;
+    }
+  });
+  ui.horizontal(|ui| {
+    let response = ui.add_sized([ui.available_width() - 84.0, 22.0], egui::TextEdit::singleline(&mut data.background_input).hint_text("留空则透明"));
+    explain(&response, &TIP_BACKGROUND_PATH);
+    let entered = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if response.lost_focus() || entered {
+      data.appearance.background_path = data.background_input.trim().to_owned();
+      let background = data.appearance.background_path.clone();
+      data.background_input = background;
+      data.mark_manual(Field::BackgroundPath);
+    }
+    let browse = ui.button("浏览…");
+    explain(&browse, &TIP_BACKGROUND_PATH);
+    if browse.clicked() {
+      picker.open_background();
+    }
+  });
+  if let Some(message) = message {
+    ui.label(egui::RichText::new(message).size(11.5).color(DANGER));
+  }
+  hint(ui, "支持图片、GIF 动图与视频；视频背景会自动循环。输入框失去焦点后立即生效。");
+  ui.add_space(4.0);
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::BackdropAlpha);
+    let response = ui.add(egui::Slider::new(&mut data.appearance.backdrop_alpha, 0.0..=1.0).text("底色叠加").fixed_decimals(2));
+    explain(&response, &TIP_BACKDROP);
+    manual_on_change(data, Field::BackdropAlpha, &response);
+  });
+  hint(ui, "提高底色叠加可以压暗背景图、GIF 或视频；画面会同步显示。");
+}
+
+fn lanes_tab(ui: &mut egui::Ui, data: &mut AppData, panel: &mut PreviewPanel) {
+  let lanes = data.params.total_lanes().clamp(1, 8);
+  heading(ui, "音符列");
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::LaneStyle);
+    label_tip(ui, "背景样式", &TIP_LANE_STYLE);
+    for (style, label) in LaneStyle::OPTIONS {
+      let response = ui.selectable_value(&mut data.appearance.lane_style, style, label);
+      explain(&response, &TIP_LANE_STYLE);
+      manual_on_change(data, Field::LaneStyle, &response);
+    }
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::LaneAlpha);
+    let response = ui.add(egui::Slider::new(&mut data.appearance.lane_alpha, 0.0..=1.0).text("音符列不透明度").fixed_decimals(2));
+    explain(&response, &TIP_LANE_ALPHA);
+    manual_on_change(data, Field::LaneAlpha, &response);
+  });
+  lane_color_editor(ui, data, ColorKind::Background);
+  lane_color_editor(ui, data, ColorKind::Note);
+  lane_color_editor(ui, data, ColorKind::Key);
+  hint(ui, "这里设置每列的基础颜色；音符类型颜色在“音符”页里设置，类型颜色未指定时使用这里的音符列颜色。");
+
+  section_separator(ui);
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::LaneKeys);
+    label_tip(ui, "关联键位", &TIP_LANE_KEY);
+  });
+  for lane in 0..lanes {
+    ui.horizontal(|ui| {
+      ui.label(egui::RichText::new(format!("列 {}", lane + 1)).size(12.0).color(MUTED));
+      let label = if panel.listening == Some(lane) { "按键…".to_owned() } else { data.appearance.lane_key_label(lane, lanes).to_owned() };
+      let response = ui.add(egui::Button::new(label).min_size(egui::vec2(74.0, 20.0)));
+      explain(&response, &TIP_LANE_KEY);
+      if response.clicked() {
+        panel.listening = Some(lane);
+      }
+      if data.appearance.lane_keys.get(lane).is_some_and(|name| !name.is_empty()) && ui.small_button("×").on_hover_text("恢复该列默认键位").clicked() {
+        data.appearance.clear_lane_key(lane);
+        data.mark_manual(Field::LaneKeys);
+      }
+    });
+  }
+  if let Some(lane) = panel.listening {
+    hint(ui, &format!("正在绑定第 {} 列：按下任意受支持的键，Esc 取消。", lane + 1));
+  }
+}
+
+fn notes_tab(ui: &mut egui::Ui, data: &mut AppData) {
+  heading(ui, "音符");
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::NoteSpeedMult);
+    let response = ui.add(egui::Slider::new(&mut data.params.note_speed_mult, 0.5..=2.0).text("音符流速倍率").fixed_decimals(2));
+    explain(&response, &TIP_NOTE_SPEED_MULT);
+    manual_on_change(data, Field::NoteSpeedMult, &response);
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::NoteSizeMult);
+    let response = ui.add(egui::Slider::new(&mut data.params.note_size_mult, 0.5..=2.0).text("音符大小倍率").fixed_decimals(2));
+    explain(&response, &TIP_NOTE_SIZE);
+    manual_on_change(data, Field::NoteSizeMult, &response);
+  });
+  section_separator(ui);
+  heading(ui, "音符类型颜色");
+  hint(ui, "每类音符可跟随列颜色、统一纯色，或逐列单独指定；逐列颜色优先于列的基础音符颜色。");
+  note_kind_color_editor(ui, data, NoteKind::Pass, "经过");
+  note_kind_color_editor(ui, data, NoteKind::Hit, "打击");
+  note_kind_color_editor(ui, data, NoteKind::Hold, "长按");
+}
+
+fn display_tab(ui: &mut egui::Ui, data: &mut AppData) {
+  heading(ui, "游玩显示");
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::FadeGameInfo);
+    let response = ui.checkbox(&mut data.appearance.fade_game_info, "开始后淡出信息");
+    explain(&response, &TIP_FADE_INFO);
+    manual_on_change(data, Field::FadeGameInfo, &response);
+    source_chip(ui, data, Field::ShowKeyLabels);
+    let response = ui.checkbox(&mut data.appearance.show_key_labels, "显示按键提示");
+    explain(&response, &TIP_KEY_LABELS);
+    manual_on_change(data, Field::ShowKeyLabels, &response);
+    source_chip(ui, data, Field::ShowTopInfo);
+    let response = ui.checkbox(&mut data.appearance.show_top_info, "显示右上角信息");
+    explain(&response, &TIP_TOP_INFO);
+    manual_on_change(data, Field::ShowTopInfo, &response);
+    source_chip(ui, data, Field::ShowHitNames);
+    let response = ui.checkbox(&mut data.appearance.show_hit_names, "显示命中名称");
+    explain(&response, &TIP_HIT_NAMES);
+    manual_on_change(data, Field::ShowHitNames, &response);
+    source_chip(ui, data, Field::ShowFps);
+    let response = ui.checkbox(&mut data.appearance.show_fps, "显示 FPS");
+    explain(&response, &TIP_SHOW_FPS);
+    manual_on_change(data, Field::ShowFps, &response);
+    source_chip(ui, data, Field::DisableVideo);
+    let response = ui.checkbox(&mut data.params.disable_video, "禁用视频");
+    explain(&response, &TIP_DISABLE_VIDEO);
+    manual_on_change(data, Field::DisableVideo, &response);
+  });
+  hint(ui, "“开始后淡出信息”会在歌曲开始 4 秒后淡出右上角信息与按键提示。");
+}
+
+fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, listen_sound: &mut bool) {
+  ui.horizontal(|ui| {
+    ui.label(egui::RichText::new("打击效果测试").size(13.0).strong().color(TEXT));
+    let info = ui.label(egui::RichText::new("ⓘ").size(12.0).color(MUTED));
+    explain(&info, &TIP_HIT_TEST);
+  });
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::EffectStyle);
+    label_tip(ui, "命中特效", &TIP_EFFECT);
+    for (style, label) in HitEffect::OPTIONS {
+      let response = ui.selectable_value(&mut data.appearance.effect_style, style, label);
+      explain(&response, &TIP_EFFECT);
+      manual_on_change(data, Field::EffectStyle, &response);
+    }
+    source_chip(ui, data, Field::HitSound);
+    let response = ui.checkbox(&mut data.params.hit_sound, "命中音效");
+    explain(&response, &TIP_HIT_SOUND);
+    manual_on_change(data, Field::HitSound, &response);
+  });
+  let lanes = data.params.total_lanes().clamp(1, 8);
+  let mid = lanes / 2;
+  ui.horizontal_wrapped(|ui| {
+    if ui.button("测试打击").clicked() {
+      tests.push(mid);
+    }
+    if ui.button("试听音效").clicked() {
+      *listen_sound = true;
+    }
+    hint(ui, "按下列键也会测试");
+  });
+  ui.horizontal_wrapped(|ui| {
+    for lane in 0..lanes {
+      let color = data.appearance.effective_note_color(lane, lanes, NoteKind::Hit);
+      let [red, green, blue] = color_bytes(color);
+      let label = data.appearance.lane_key_label(lane, lanes);
+      let brightness = 0.299 * red as f32 + 0.587 * green as f32 + 0.114 * blue as f32;
+      let text_color = if brightness > 140.0 { egui::Color32::from_rgb(8, 12, 18) } else { egui::Color32::from_rgb(245, 248, 255) };
+      let button = egui::Button::new(egui::RichText::new(label).size(11.0).strong().color(text_color)).fill(egui::Color32::from_rgb(red, green, blue));
+      let response = ui.add(button).on_hover_text(format!("测试第 {} 列（{}）", lane + 1, label));
+      if response.clicked() {
+        tests.push(lane);
+      }
+    }
+  });
+  hint(ui, "测试使用完美判定的金色特效；命中音效关闭时仍可点“试听音效”单独试听。");
+}
+
+fn lane_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: ColorKind) {
+  let lanes = data.params.total_lanes().clamp(1, 8);
+  let field = kind.field();
+  let tip = kind.tip();
+  let mut changed = false;
+  ui.horizontal(|ui| {
+    source_chip(ui, data, field);
+    ui.label(egui::RichText::new(tip.title).size(12.0).color(TEXT));
+    let mut solid = kind.get(&mut data.appearance).solid.is_some();
+    let response = ui.checkbox(&mut solid, "纯色");
+    explain(&response, &TIP_LANE_SOLID);
+    if response.changed() {
+      let current = kind.get(&mut data.appearance).color(0, lanes);
+      kind.get(&mut data.appearance).solid = solid.then_some(current);
+      changed = true;
+    }
+    if let Some(color) = kind.get(&mut data.appearance).solid {
+      let mut rgb = color_bytes(color);
+      let response = ui.color_edit_button_srgb(&mut rgb);
+      explain(&response, tip);
+      if response.changed() {
+        kind.get(&mut data.appearance).solid = Some(color_floats(rgb));
+        changed = true;
+      }
+    }
+    if ui.small_button("↺").on_hover_text("恢复自动渐变").clicked() {
+      kind.get(&mut data.appearance).clear();
+      changed = true;
+    }
+  });
+  let solid = kind.get(&mut data.appearance).solid.is_some();
+  ui.add_enabled_ui(!solid, |ui| {
+    ui.horizontal_wrapped(|ui| {
+      for lane in 0..lanes {
+        let color = kind.get(&mut data.appearance).color(lane, lanes);
+        let mut rgb = color_bytes(color);
+        let response = ui.color_edit_button_srgb(&mut rgb);
+        explain(&response, tip);
+        if response.changed() {
+          kind.get(&mut data.appearance).set_override(lane, color_floats(rgb));
+          changed = true;
+        }
+        if kind.get(&mut data.appearance).is_override(lane) {
+          if ui.small_button("↺").on_hover_text(format!("恢复第 {} 列自动颜色", lane + 1)).clicked() {
+            kind.get(&mut data.appearance).clear_override(lane);
+            changed = true;
+          }
+        } else {
+          ui.label(egui::RichText::new(format!("{}", lane + 1)).size(10.0).color(MUTED));
+        }
+      }
+    });
+  });
+  if changed {
+    data.mark_manual(field);
+  }
+}
+
+fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind, label: &str) {
+  let lanes = data.params.total_lanes().clamp(1, 8);
+  let field = kind_field(kind);
+  let fallbacks: Vec<[f32; 3]> = (0..lanes).map(|lane| data.appearance.note_color(lane, lanes)).collect();
+  let mut changed = false;
+  ui.horizontal(|ui| {
+    source_chip(ui, data, field);
+    ui.label(egui::RichText::new(label).size(12.0).color(TEXT));
+    let mut solid = data.appearance.note_kind_colors(kind).solid.is_some();
+    let response = ui.checkbox(&mut solid, "纯色");
+    explain(&response, &TIP_LANE_SOLID);
+    if response.changed() {
+      let base = data.appearance.note_kind_colors(kind).resolve(0, fallbacks[0]);
+      data.appearance.note_kind_colors_mut(kind).solid = solid.then_some(base);
+      changed = true;
+    }
+    if let Some(color) = data.appearance.note_kind_colors(kind).solid {
+      let mut rgb = color_bytes(color);
+      let response = ui.color_edit_button_srgb(&mut rgb);
+      explain(&response, &TIP_NOTE_TYPE_COLOR);
+      if response.changed() {
+        data.appearance.note_kind_colors_mut(kind).solid = Some(color_floats(rgb));
+        changed = true;
+      }
+    }
+    if data.appearance.note_kind_colors(kind).is_auto() {
+      ui.label(egui::RichText::new("跟随列颜色").size(10.0).color(MUTED));
+    } else if ui.small_button("↺ 跟随列").on_hover_text("清除该类音符的纯色与逐列覆盖").clicked() {
+      data.appearance.note_kind_colors_mut(kind).clear();
+      changed = true;
+    }
+  });
+  let solid = data.appearance.note_kind_colors(kind).solid.is_some();
+  ui.add_enabled_ui(!solid, |ui| {
+    ui.horizontal_wrapped(|ui| {
+      for (lane, fallback) in fallbacks.iter().enumerate() {
+        let color = data.appearance.note_kind_colors(kind).resolve(lane, *fallback);
+        let mut rgb = color_bytes(color);
+        let response = ui.color_edit_button_srgb(&mut rgb);
+        explain(&response, &TIP_NOTE_TYPE_COLOR);
+        if response.changed() {
+          data.appearance.note_kind_colors_mut(kind).set_override(lane, color_floats(rgb));
+          changed = true;
+        }
+        if data.appearance.note_kind_colors(kind).is_override(lane) {
+          if ui.small_button("↺").on_hover_text(format!("恢复第 {} 列的列颜色", lane + 1)).clicked() {
+            data.appearance.note_kind_colors_mut(kind).clear_override(lane);
+            changed = true;
+          }
+        } else {
+          ui.label(egui::RichText::new(format!("{}", lane + 1)).size(10.0).color(MUTED));
+        }
+      }
+    });
+  });
+  if changed {
+    data.mark_manual(field);
+  }
+}

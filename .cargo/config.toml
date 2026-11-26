@@ -1,0 +1,4 @@
+# Link with the LLD shipped in the Rust toolchain instead of the system linker.
+# Rust 1.102 still requires the unstable gate for `linker-features`.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-Zunstable-options", "-Clinker-features=+lld"]
