@@ -7,7 +7,7 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 pub use preview::preview_ui;
 
-use crate::app::{AppData, Appearance, BackgroundState, FilePicker, FpsCounter, FpsLimit, PreviewPanel, RecentPanel, RESULT_LOOP_DELAY, Screen, SettingsPanel, TextContrast};
+use crate::app::{AppData, Appearance, FilePicker, FpsCounter, FpsLimit, PreviewPanel, RESULT_LOOP_DELAY, RecentPanel, Screen, SettingsPanel, TextContrast};
 use crate::audio::AudioEngine;
 use crate::chart::Chart;
 use crate::config::{BandGain, BandGate, RestartThreshold};
@@ -260,8 +260,8 @@ const TIP_EFFECT: Tip = Tip::new("命中特效", "命中时在判定线播放的
 const TIP_HIT_SOUND: Tip = Tip::new("命中音效", "命中时播放短促点击音。", "开");
 const TIP_SHOW_FPS: Tip = Tip::new("显示 FPS", "在游玩界面右下角显示实时帧率。", "关");
 const TIP_DISABLE_VIDEO: Tip = Tip::new("禁用视频", "视频只作为背景；关闭后仍会从视频音轨生成谱面。下次开始游玩时生效。", "关");
-const TIP_AUTOPLAY: Tip = Tip::new("自动演示", "全部音符自动判定为完美，用来预览谱面。", "关");
-const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后自动重开同一首曲目。结算界面会停留几秒，可在结算界面或设置中随时关闭。", "关");
+const TIP_AUTOPLAY: Tip = Tip::new("自动演示", "全部音符自动判定为完美，用来预览谱面；演示的成绩不记入游玩历史，也不参与最佳成绩。", "关");
+const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后自动重开同一首曲目。结算界面会停留几秒，可在结算界面或设置中随时关闭；窗口在后台时也会继续计时并自动重开。", "关");
 const TIP_RESTART_THRESHOLD: Tip = Tip::new("失误重开", "出现低于所选等级的判定时立即从曲目开头重开，本次游玩不记入历史。完美 = 出现良好及以下就重开；良好 = 出现偏移或错过就重开；偏移 = 出现错过就重开。", "关闭");
 const TIP_BACKGROUND_PAUSE: Tip = Tip::new("后台暂停", "窗口失去焦点、被遮挡或最小化时自动暂停歌曲。关闭后切到后台仍会继续游戏；无论此选项如何，后台都不会渲染画面。", "关");
 const TIP_FADE_INFO: Tip = Tip::new("开始后淡出信息", "歌曲开始 4 秒后淡出曲目与按键提示；关闭后它们会一直保持不透明。", "开");
@@ -279,7 +279,7 @@ const TIP_FPS_LIMIT: Tip = Tip::new("帧率上限", "垂直同步、不限制或
 const TIP_RESET: Tip = Tip::new("重置所有选项", "恢复分析、外观、判定、音符列与键位关联的全部默认值；会再确认一次。谱面设置与游玩历史不会删除。", "—");
 const TIP_CHART_NAME: Tip = Tip::new("谱面名称", "保存谱面设置时使用的名称；覆盖当前设置时沿用已选名称。", "歌曲名");
 const TIP_CHART_LIST: Tip = Tip::new("谱面设置", "保存当前的分析（难度、声道、频段）与音符列（样式、列颜色、音符类型颜色、键位）配置；默认谱面不会写入列表，列表为空即表示只使用默认谱面。谱面设置未包含的选项切换到该来源时会回退到默认谱面。暂停中无法载入会改变谱面的设置。", "默认谱面");
-const TIP_HISTORY: Tip = Tip::new("游玩历史", "每次结算都会记录在这里，按时间倒序显示等级、分数、准确率与判定分布。", "空");
+const TIP_HISTORY: Tip = Tip::new("游玩历史", "每次结算都会记录在这里，按时间倒序显示等级、分数、准确率与判定分布；自动演示不计入。", "空");
 const TIP_CONTINUE: Tip = Tip::new("继续", "继续后会先倒计时 3 秒，期间时钟与音频保持暂停。", "—");
 const TIP_START: Tip = Tip::new("开始游玩", "载入当前谱面并开始游戏；游戏中按 Esc 暂停。", "—");
 
@@ -1274,17 +1274,8 @@ pub fn pause_ui(mut contexts: EguiContexts, game: Option<ResMut<Gameplay>>, mut 
   }
 }
 
-pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>, time: Res<Time>, background: Res<BackgroundState>) {
+pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
   let Some(result) = data.result.clone() else { return };
-  if data.params.loop_song && !background.inactive {
-    data.result_loop_remaining = (data.result_loop_remaining - time.delta_secs()).max(0.0);
-    if data.result_loop_remaining <= 0.0 {
-      data.result = None;
-      data.ensure_chart();
-      next.set(Screen::Game);
-      return;
-    }
-  }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   reset_zoom(ctx);
   apply_contrast_style(ctx, &data.appearance);
@@ -1319,24 +1310,31 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
       result_row(ui, "音符", result.notes.to_string(), MUTED);
       result_row(ui, "倍速", format!("×{:.2}", result.rate), MUTED);
       result_row(ui, "平均偏移", result.average_offset_ms.map_or_else(|| "—".to_owned(), |value| format!("{value:+.0} ms")), MUTED);
-      result_row(ui, "历史最佳", result.best_score.map_or_else(|| "首次游玩".to_owned(), |best| format!("{best:07}")), MUTED);
-      let (delta_text, delta_color) = match result.best_score {
-      Some(best) => {
-        let delta = result.score as i64 - best as i64;
-        (
-          format!("{delta:+}"),
-          if delta > 0 {
-            GOLD
-          } else if delta < 0 {
-            DANGER
-          } else {
-            MUTED
-          },
-        )
+      if result.autoplay {
+        // A demo run may exceed the best score, so a signed delta would be
+        // misleading; say plainly that the run was not recorded instead.
+        result_row(ui, "历史最佳", result.best_score.map_or_else(|| "—".to_owned(), |best| format!("{best:07}")), MUTED);
+        result_row(ui, "记录", "自动演示 · 不计入历史".to_owned(), ACCENT);
+      } else {
+        result_row(ui, "历史最佳", result.best_score.map_or_else(|| "首次游玩".to_owned(), |best| format!("{best:07}")), MUTED);
+        let (delta_text, delta_color) = match result.best_score {
+        Some(best) => {
+          let delta = result.score as i64 - best as i64;
+          (
+            format!("{delta:+}"),
+            if delta > 0 {
+              GOLD
+            } else if delta < 0 {
+              DANGER
+            } else {
+              MUTED
+            },
+          )
+        }
+        None => ("—".to_owned(), MUTED),
+        };
+        result_row(ui, "与最佳差值", delta_text, delta_color);
       }
-      None => ("—".to_owned(), MUTED),
-      };
-      result_row(ui, "与最佳差值", delta_text, delta_color);
     });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
@@ -1505,13 +1503,13 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   if let Some(path) = open_path {
     panel.path_input.clone_from(&path);
     match data.open_recent(&path) {
-      Ok(()) => {
-        panel.open = false;
-        panel.error = None;
-      }
-      Err(error) => {
-        panel.error = Some(error);
-      }
+    Ok(()) => {
+      panel.open = false;
+      panel.error = None;
+    }
+    Err(error) => {
+      panel.error = Some(error);
+    }
     }
   } else if close || modal.should_close() {
     panel.open = false;

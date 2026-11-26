@@ -38,6 +38,11 @@ pub struct StartOptions {
   pub capture_menu: Option<PathBuf>,
   /// Open the appearance / preview page after a short delay, capture it, exit.
   pub capture_preview: Option<PathBuf>,
+  /// Pause the song at this song-clock second (development flag: exercises the
+  /// pause screen, and whatever it must freeze, without keyboard input).
+  pub pause_at: Option<f32>,
+  /// Resume that many wall seconds after `pause_at` (development flag).
+  pub resume_after: Option<f32>,
   pub benchmark: Option<f32>,
   pub difficulty: Option<u8>,
   pub rate: Option<f32>,
@@ -432,6 +437,9 @@ pub struct RunResult {
   /// Mean signed residual press error in milliseconds; `None` for autoplay or
   /// when no timed press was made.
   pub average_offset_ms: Option<f32>,
+  /// True when the whole run was judged for the player (the "自动演示"
+  /// option). Demo runs are shown but never enter the play history.
+  pub autoplay: bool,
   /// Best score stored for this song before this run.
   pub best_score: Option<u64>,
 }
@@ -850,16 +858,29 @@ pub struct FpsCounter {
 /// skipped), so rebuilding sprites, HUD text and egui layouts is wasted work.
 pub fn window_visible(background: Res<BackgroundState>) -> bool { !background.inactive }
 
+/// Whether the app must keep ticking while the window is in the background.
+/// An unpaused gameplay run keeps advancing (chart, audio clock, misses and
+/// restart logic), and a looping result screen needs to reach its automatic
+/// restart even without focus. Menus and paused songs are static until the
+/// window returns, so winit can sleep.
+pub fn background_progress_needed(params: &Params, screen: Screen) -> bool {
+  match screen {
+  Screen::Game => !params.background_pause,
+  // Ignore whether the result is currently populated: the loop clears it on
+  // the frame it requests the restart, and letting winit sleep between that
+  // request and the state transition would stall the next run indefinitely.
+  Screen::Result => params.loop_song,
+  Screen::Menu => false,
+  }
+}
+
 /// While the background-pause option is on, the app no longer needs the
 /// default 60 Hz unfocused tick: the song is paused and no frame is presented,
 /// so keep the winit wait long until focus (a window event) returns. With the
 /// option off the game keeps advancing at 10 Hz; the audio clock drives the
 /// chart clock, so chart timing is unaffected while the update count drops.
 pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>>, mut winit: ResMut<WinitSettings>) {
-  // Only an unpaused gameplay run needs background updates: it keeps the
-  // chart, audio clock and miss/restart logic advancing. Menus and the result
-  // screen are static until the window regains focus, so let winit sleep.
-  let needs_progress = !data.params.background_pause && *screen.get() == Screen::Game;
+  let needs_progress = background_progress_needed(&data.params, *screen.get());
   let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(100)) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
   if winit.unfocused_mode != desired {
     winit.unfocused_mode = desired;
@@ -962,6 +983,25 @@ mod tests {
     appearance.key_colors.solid = Some([0.9, 0.8, 0.7]);
     assert_eq!(appearance.key_color(3, 4), [0.9, 0.8, 0.7]);
     assert_eq!(appearance.key_color(0, 4), [0.9, 0.8, 0.7]);
+  }
+
+  #[test]
+  fn background_progress_follows_the_pause_and_loop_options() {
+    let mut params = Params::default();
+    assert!(background_progress_needed(&params, Screen::Game));
+    assert!(!background_progress_needed(&params, Screen::Menu));
+    // A finished run without the loop option stays on the result screen.
+    assert!(!background_progress_needed(&params, Screen::Result));
+
+    params.loop_song = true;
+    // The result screen keeps ticking as soon as the loop is armed, including
+    // the frame that clears the result and requests the next run.
+    assert!(background_progress_needed(&params, Screen::Result));
+
+    params.background_pause = true;
+    assert!(!background_progress_needed(&params, Screen::Game));
+    // The loop is about the result flow; the pause option only pauses a song.
+    assert!(background_progress_needed(&params, Screen::Result));
   }
 
   #[test]

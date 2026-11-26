@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
-use std::time::Instant;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::app::{AppData, BackgroundState};
+use crate::game::{Gameplay, clock_running};
 use crate::textures::Textures;
 use crate::video::VideoState;
 
@@ -77,11 +77,13 @@ fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
 }
 
 /// Keeps the bundled background centered, covering the current camera area,
-/// and hides it when disabled, when a video is playing, or when a custom
-/// background has produced a frame.
+/// and hides it while a song's video owns the background or a custom background
+/// has produced a frame. The video test uses the live decoder rather than the
+/// last presented frame: a paused song keeps its frozen video frame on screen,
+/// and the cover art must not flash in behind it.
 pub fn update_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), With<DefaultBackground>>) {
   let area = camera_area(&projections);
-  let enabled = is_bundled_default(&data.appearance.background_path) && !video.show() && !custom.show();
+  let enabled = is_bundled_default(&data.appearance.background_path) && !video.playing() && !custom.show();
   for (mut sprite, mut visibility) in &mut backgrounds {
     sprite.custom_size = Some(IMAGE_SIZE * (area.x / IMAGE_SIZE.x).max(area.y / IMAGE_SIZE.y));
     sprite.color = Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS);
@@ -94,7 +96,6 @@ struct ActiveBackground {
   frames: Receiver<Vec<u8>>,
   texture: Handle<Image>,
   sprite: Entity,
-  started: Instant,
   next_index: u64,
   visible: bool,
 }
@@ -111,6 +112,9 @@ impl Drop for ActiveBackground {
 pub struct CustomBackground {
   requested: Option<PathBuf>,
   active: Option<ActiveBackground>,
+  /// Wall time consumed by the frame clock. It accumulates rendered wall time
+  /// so the loop can be frozen while a paused song sits in front of it.
+  elapsed: f32,
   pub message: Option<String>,
 }
 
@@ -130,13 +134,18 @@ impl CustomBackground {
     };
     let texture = images.add(Image::new(Extent3d { width: CUSTOM_WIDTH, height: CUSTOM_HEIGHT, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (CUSTOM_WIDTH * CUSTOM_HEIGHT * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(1280.0, 720.0)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
-    self.active = Some(ActiveBackground { child, frames, texture, sprite, started: Instant::now(), next_index: 0, visible: false });
+    self.active = Some(ActiveBackground { child, frames, texture, sprite, next_index: 0, visible: false });
+    self.elapsed = 0.0;
     self.message = None;
   }
 
-  fn update_frames(&mut self, images: &mut Assets<Image>, area: Vec2, enabled: bool, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+  /// `delta` is the frame time to add to the loop clock; pass 0.0 while the
+  /// scene in front of the background is paused so an animated background
+  /// freezes along with the song instead of playing on behind it.
+  fn update_frames(&mut self, images: &mut Assets<Image>, area: Vec2, enabled: bool, delta: f32, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
     let Some(active) = &mut self.active else { return };
-    let target = (active.started.elapsed().as_secs_f32() * CUSTOM_FPS) as u64;
+    self.elapsed += delta;
+    let target = (self.elapsed * CUSTOM_FPS) as u64;
     let mut newest = None;
     loop {
       if active.next_index > target {
@@ -172,8 +181,15 @@ impl CustomBackground {
 #[derive(Component)]
 pub struct CustomBackgroundSprite;
 
+/// Frame time for background animation. A wallpaper video or GIF has no song
+/// clock of its own, so it must be frozen explicitly while a paused song is on
+/// screen; otherwise it keeps playing under the pause overlay.
+fn animation_delta(wall: f32, game: Option<&Gameplay>) -> f32 { if game.is_some_and(|game| !clock_running(game)) { 0.0 } else { wall } }
+
 /// Applies the configured background path and advances the custom frame stream.
-pub fn update_custom_background(background: Res<BackgroundState>, data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+/// The loop follows the same clock as the gameplay video: it keeps running on
+/// the menus and results but freezes while a paused song is on screen.
+pub fn update_custom_background(time: Res<Time>, background: Res<BackgroundState>, data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
   if background.inactive {
     return;
   }
@@ -189,8 +205,9 @@ pub fn update_custom_background(background: Res<BackgroundState>, data: Res<AppD
     }
   }
   let area = camera_area(&projections);
-  let enabled = !video.show();
-  custom.update_frames(&mut images, area, enabled, &mut sprites);
+  let enabled = !video.playing();
+  let delta = animation_delta(time.delta_secs(), game.as_deref());
+  custom.update_frames(&mut images, area, enabled, delta, &mut sprites);
 }
 
 fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
@@ -236,5 +253,16 @@ mod tests {
     assert!(!is_bundled_default("  "));
     assert!(!is_bundled_default("/tmp/another-wallpaper.png"));
     assert!(bundled_default_path().ends_with(DEFAULT_BACKGROUND_PATH));
+  }
+
+  #[test]
+  fn a_paused_song_freezes_the_animated_background() {
+    // Menus and a running song animate on wall time.
+    assert_eq!(animation_delta(0.016, None), 0.016);
+    assert_eq!(animation_delta(0.016, Some(&Gameplay::synthetic())), 0.016);
+    // Every frozen gameplay state holds the wallpaper frame still.
+    for game in [Gameplay::synthetic_with(true, false, false), Gameplay::synthetic_with(false, true, false), Gameplay::synthetic_with(false, false, true)] {
+      assert_eq!(animation_delta(0.016, Some(&game)), 0.0);
+    }
   }
 }

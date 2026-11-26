@@ -553,8 +553,14 @@ fn text_hud<M: Component>(commands: &mut Commands, font: &UiFont, marker: M, con
   entity.insert(TextBackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.0)));
 }
 
+/// True while [`advance_clock`] moves the song clock. Everything tied to the
+/// song time — notes, judgements and video — must follow this instead of the
+/// raw `paused` flag, so none of it keeps moving through the intro countdown
+/// (the clock is negative there), the post-pause countdown or the results.
+pub fn clock_running(game: &Gameplay) -> bool { !game.paused && !game.resuming && !game.finished }
+
 pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppData>, mut audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
-  if game.paused || game.resuming || game.finished {
+  if !clock_running(&game) {
     return;
   }
   // The background tick is 10 Hz; allow the clock to absorb a whole background
@@ -611,6 +617,40 @@ pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppD
   } else {
     game.time += dt * game.rate;
   }
+}
+
+/// Development controls for the pause screen, so it can be exercised headlessly:
+/// `--pause-at` pauses at a song second and `--resume-after` resumes that many
+/// wall seconds later. Both go through the same paths as Esc and the continue
+/// button, including the resume countdown.
+pub fn dev_pause_controls(time: Res<Time>, options: Res<StartOptions>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>, mut state: Local<DevPause>) {
+  if let Some(at) = options.pause_at
+    && !state.paused_once
+    && clock_running(&game)
+    && game.time >= at
+  {
+    state.paused_once = true;
+    state.elapsed = 0.0;
+    pause_game(&mut game, &audio);
+    return;
+  }
+  if !game.paused {
+    return;
+  }
+  let Some(after) = options.resume_after else { return };
+  state.elapsed += time.delta_secs();
+  if state.elapsed >= after {
+    state.elapsed = 0.0;
+    begin_resume(&mut game, &audio);
+  }
+}
+
+/// State for [`dev_pause_controls`]; public only because it appears in the
+/// system's signature.
+#[derive(Default)]
+pub struct DevPause {
+  paused_once: bool,
+  elapsed: f32,
 }
 
 pub fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine>, settings: Res<SettingsPanel>, preview: Res<PreviewPanel>) {
@@ -1235,11 +1275,18 @@ fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
 }
 
 pub fn update_video(background: Res<BackgroundState>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>) {
-  // No frame is presented in the background; skip decoding/uploading video
-  // textures as well and let the next presented frame catch up to the clock.
+  // The video follows the song clock, which is frozen on the pause screen, the
+  // pause-opened settings/preview pages, the post-pause countdown and the
+  // results screen. `game.time` alone is negative during the intro countdown
+  // and simply stops changing while paused, so the frame target would stay at
+  // frame 0 and the video would appear to keep playing from the start; only a
+  // running clock may pull or present frames. This also covers the
+  // background-pause option, where the window is hidden and decoding is
+  // suspended entirely.
   if background.inactive {
     return;
   }
+  let (song_time, playing) = (game.time, clock_running(&game));
   let area = projections
     .iter()
     .find_map(|projection| match projection {
@@ -1248,7 +1295,7 @@ pub fn update_video(background: Res<BackgroundState>, mut video: NonSendMut<Vide
     })
     .filter(|size| size.x > 1.0 && size.y > 1.0)
     .unwrap_or(Vec2::new(1280.0, 800.0));
-  video.update(&mut images, &mut sprites, area, game.time);
+  video.update(&mut images, &mut sprites, area, song_time, playing);
 }
 
 pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {
@@ -1277,13 +1324,31 @@ pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut au
   game.stats.combo = 0;
   let notes = game.notes.len() as u32;
   let best_score = data.song.best().map(|record| record.score);
-  let result = RunResult { title: game.title.clone(), difficulty: game.difficulty, score: game.stats.score, perfect: game.stats.perfect, good: game.stats.good, normal: game.stats.normal, miss: game.stats.miss, max_combo: game.stats.max_combo, notes, accuracy: game.stats.accuracy(), full_combo: game.stats.miss == 0, rate: game.rate, average_offset_ms: game.stats.average_offset_ms(), best_score };
+  let result = RunResult { title: game.title.clone(), difficulty: game.difficulty, score: game.stats.score, perfect: game.stats.perfect, good: game.stats.good, normal: game.stats.normal, miss: game.stats.miss, max_combo: game.stats.max_combo, notes, accuracy: game.stats.accuracy(), full_combo: game.stats.miss == 0, rate: game.rate, average_offset_ms: game.stats.average_offset_ms(), autoplay: game.autoplay, best_score };
   data.result = Some(result.clone());
   data.result_loop_remaining = if data.params.loop_song { RESULT_LOOP_DELAY } else { 0.0 };
   data.record_result(&result);
   game.finished = true;
   audio.stop();
   next.set(Screen::Result);
+}
+
+/// Drives the single-song loop from the regular update schedule instead of the
+/// egui result panel. The panel is skipped while the window is in the
+/// background, so its timer used to freeze there and autoplay stopped after one
+/// song; this system keeps the countdown and automatic restart alive in both
+/// foreground and background.
+pub fn advance_result_loop(time: Res<Time>, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
+  if !data.params.loop_song || data.result.is_none() {
+    return;
+  }
+  data.result_loop_remaining = (data.result_loop_remaining - time.delta_secs()).max(0.0);
+  if data.result_loop_remaining > 0.0 {
+    return;
+  }
+  data.result = None;
+  data.ensure_chart();
+  next.set(Screen::Game);
 }
 
 pub fn capture_screenshot(time: Res<Time>, options: Res<StartOptions>, mut game: ResMut<Gameplay>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
@@ -1387,8 +1452,101 @@ pub fn sync_backdrop(data: Res<AppData>, mut backdrops: Query<&mut Sprite, With<
 fn lane_x(lane: usize, count: usize) -> f32 { (lane as f32 - (count as f32 - 1.0) * 0.5) * LANE_SPACING }
 
 #[cfg(test)]
+use crate::config::Params;
+
+#[cfg(test)]
+impl Gameplay {
+  /// Minimal gameplay state for logic tests that only look at pause flags.
+  pub(crate) fn synthetic() -> Self { Self::synthetic_with(false, false, false) }
+
+  /// [`Gameplay::synthetic`] with the frozen-state flags chosen by the caller,
+  /// so other modules can build one without access to the private fields.
+  pub(crate) fn synthetic_with(paused: bool, resuming: bool, finished: bool) -> Self {
+    Self {
+      appearance: Appearance::default(),
+      time: 0.0,
+      duration: 60.0,
+      speed: 500.0,
+      note_size: 1.0,
+      rate: 1.0,
+      hit_offset: 0.0,
+      windows: Params::default().windows(),
+      paused,
+      preview: false,
+      started: true,
+      clock_live: true,
+      clock_lead: 0.0,
+      finished,
+      audio_ok: false,
+      autoplay: false,
+      hit_sound: false,
+      restart_threshold: RestartThreshold::Off,
+      restart_pending: false,
+      hit_volume: 0.0,
+      output_volume: 0.0,
+      title: String::new(),
+      difficulty: 5,
+      key_mode: KeyMode::Strict,
+      resuming,
+      resume_countdown: 0.0,
+      notes: Vec::new(),
+      lanes: Vec::new(),
+      lanes_per_channel: 1,
+      stats: Stats::default(),
+      popup: None,
+      effects: Vec::new(),
+      sounds_pending: 0,
+      capture_sent: false,
+      exit_timer: None,
+      held_keys: Vec::new(),
+      fit_refs: Vec::new(),
+      recent_presses: Vec::new(),
+    }
+  }
+}
+
+#[cfg(test)]
 mod tests {
+  use bevy::ecs::system::RunSystemOnce;
+
   use super::*;
+
+  fn press_escape(world: &mut World) {
+    world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+    world.run_system_once(handle_keys).expect("handle_keys runs");
+  }
+
+  /// The video pipeline keys off the song clock. Esc is the only way into the
+  /// pause screen, so it must stop that clock — and with it the decoder — and
+  /// the post-pause countdown must keep it stopped.
+  #[test]
+  fn escape_stops_the_song_clock_and_the_video_with_it() {
+    let mut world = World::new();
+    world.insert_resource(ButtonInput::<KeyCode>::default());
+    world.insert_resource(Gameplay { time: 12.5, ..Gameplay::synthetic() });
+    world.insert_resource(SettingsPanel::default());
+    world.insert_resource(PreviewPanel::default());
+    world.insert_non_send(AudioEngine::no_output());
+    assert!(clock_running(&world.resource::<Gameplay>()));
+
+    press_escape(&mut world);
+    let game = world.resource::<Gameplay>();
+    assert!(game.paused, "Esc must pause the song");
+    assert!(!clock_running(game), "the video must not follow a paused song");
+
+    press_escape(&mut world);
+    let game = world.resource::<Gameplay>();
+    assert!(game.resuming && !game.paused, "Esc on the pause screen starts the countdown");
+    assert!(!clock_running(game), "the video stays frozen during the countdown");
+  }
+
+  #[test]
+  fn clock_running_covers_every_frozen_state() {
+    assert!(clock_running(&Gameplay::synthetic()));
+    assert!(!clock_running(&Gameplay::synthetic_with(true, false, false)));
+    assert!(!clock_running(&Gameplay::synthetic_with(false, true, false)));
+    assert!(!clock_running(&Gameplay::synthetic_with(false, false, true)));
+  }
 
   #[test]
   fn fit_order_requires_matching_left_to_right_lanes() {

@@ -4,7 +4,7 @@
 //! so a slow decoder simply drops frames instead of desynchronising gameplay.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 
@@ -15,6 +15,11 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 const VIDEO_WIDTH: u32 = 960;
 const VIDEO_HEIGHT: u32 = 540;
 const VIDEO_FPS: f32 = 30.0;
+/// A resumed video seeks even when the clock moved by a single frame; steady
+/// playback only restarts the decoder once it has fallen a full second behind,
+/// which a merely slow decoder should never trigger.
+const RESUME_SEEK_FRAMES: u64 = 0;
+const DRIFT_SEEK_FRAMES: u64 = 30;
 
 #[derive(Default)]
 pub struct VideoState {
@@ -25,10 +30,14 @@ pub struct VideoState {
 struct ActiveVideo {
   child: Child,
   frames: Receiver<Vec<u8>>,
+  path: PathBuf,
   texture: Handle<Image>,
   sprite: Entity,
   next_index: u64,
   visible: bool,
+  /// Whether the clock was running on the previous update. A resume after any
+  /// frozen state triggers a seek so the picture never replays the gap.
+  was_playing: bool,
 }
 
 #[derive(Component)]
@@ -41,46 +50,105 @@ impl Drop for ActiveVideo {
   }
 }
 
+/// Frame index the pipeline advances towards, derived from the song clock.
+/// While the clock is not advancing (paused, resuming, finished, or still in
+/// the intro countdown) this is `None`, so no frames are pulled or uploaded and
+/// the last presented frame stays on screen.
+fn target_frame(song_time: f32, playing: bool) -> Option<u64> { playing.then(|| (song_time.max(0.0) * VIDEO_FPS) as u64) }
+
+/// Pulls frames until the pipe catches up with `target`. Returns the newest
+/// frame taken, if any.
+fn drain(active: &mut ActiveVideo, target: u64) -> Option<Vec<u8>> {
+  let mut newest = None;
+  loop {
+    if active.next_index > target {
+      break;
+    }
+    match active.frames.try_recv() {
+    Ok(frame) => {
+      active.next_index += 1;
+      newest = Some(frame);
+    }
+    Err(TryRecvError::Empty) => break,
+    Err(TryRecvError::Disconnected) => {
+      // The pipe ended early; remember where the clock is so a resume does not
+      // try to skip a frame that will never arrive.
+      active.next_index = target + 1;
+      break;
+    }
+    }
+  }
+  newest
+}
+
+/// Whether the decoder must jump to `target` instead of decoding towards it.
+/// After a pause the queued frames sit at the pause point, so catching up would
+/// replay the whole gap; seeking presents the right moment immediately.
+fn should_seek(resumed: bool, next_index: u64, target: u64) -> bool {
+  let lag = target.saturating_sub(next_index);
+  if resumed { lag > RESUME_SEEK_FRAMES } else { lag > DRIFT_SEEK_FRAMES }
+}
+
+impl ActiveVideo {
+  /// Replaces the decoder with one that starts at `target`, keeping the sprite
+  /// and texture (and therefore the currently frozen frame) untouched.
+  fn seek(&mut self, target: u64) {
+    let seconds = target as f32 / VIDEO_FPS;
+    match spawn_ffmpeg(&self.path, seconds) {
+    Some((child, frames)) => {
+      let _ = self.child.kill();
+      let _ = self.child.wait();
+      self.child = child;
+      self.frames = frames;
+      self.next_index = target;
+    }
+    None => {
+      // Without a decoder the frozen frame is all that is left; drop the old
+      // pipe so its stale, pre-pause frames are never presented as current.
+      let _ = self.child.kill();
+      self.next_index = target + 1;
+    }
+    }
+  }
+}
+
 impl VideoState {
   pub fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: &Path) {
     if self.active.is_some() {
       return;
     }
-    let Some((child, frames)) = spawn_ffmpeg(path) else {
+    let Some((child, frames)) = spawn_ffmpeg(path, 0.0) else {
       self.message = Some("无法启动视频解码".into());
       return;
     };
     let texture = images.add(Image::new(Extent3d { width: VIDEO_WIDTH, height: VIDEO_HEIGHT, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (VIDEO_WIDTH * VIDEO_HEIGHT * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(1280.0, 720.0)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, -700.0), Visibility::Hidden, VideoSprite)).id();
-    self.active = Some(ActiveVideo { child, frames, texture, sprite, next_index: 0, visible: false });
+    self.active = Some(ActiveVideo { child, frames, path: path.to_path_buf(), texture, sprite, next_index: 0, visible: false, was_playing: false });
     self.message = None;
   }
 
-  pub fn update(&mut self, images: &mut Assets<Image>, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<VideoSprite>>, area: Vec2, song_time: f32) {
+  /// Presents the frame for `song_time` while `playing`. A stopped clock never
+  /// touches the pipe or the texture, so a paused song keeps its frame still;
+  /// the decoder simply blocks on its full frame queue until playback resumes,
+  /// and the resume seeks past the paused stretch rather than replaying it.
+  /// The sprite still tracks the camera area while frozen, so a window resize
+  /// on the pause screen does not leave the last frame uncovered.
+  pub fn update(&mut self, images: &mut Assets<Image>, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<VideoSprite>>, area: Vec2, song_time: f32, playing: bool) {
     let Some(active) = &mut self.active else { return };
-    let target = (song_time.max(0.0) * VIDEO_FPS) as u64;
-    let mut newest = None;
-    loop {
-      if active.next_index > target {
-        break;
+    if let Some(target) = target_frame(song_time, playing) {
+      let resumed = !active.was_playing;
+      active.was_playing = true;
+      if should_seek(resumed, active.next_index, target) {
+        active.seek(target);
       }
-      match active.frames.try_recv() {
-      Ok(frame) => {
-        active.next_index += 1;
-        newest = Some(frame);
+      if let Some(frame) = drain(active, target)
+        && let Some(mut image) = images.get_mut(&active.texture)
+      {
+        image.data = Some(frame);
+        active.visible = true;
       }
-      Err(TryRecvError::Empty) => break,
-      Err(TryRecvError::Disconnected) => {
-        active.next_index = target + 1;
-        break;
-      }
-      }
-    }
-    if let Some(frame) = newest
-      && let Some(mut image) = images.get_mut(&active.texture)
-    {
-      image.data = Some(frame);
-      active.visible = true;
+    } else {
+      active.was_playing = false;
     }
     if let Ok((mut sprite, mut visibility)) = sprites.get_mut(active.sprite) {
       sprite.custom_size = Some(crate::background::cover_size(area, VIDEO_WIDTH as f32 / VIDEO_HEIGHT as f32));
@@ -88,7 +156,9 @@ impl VideoState {
     }
   }
 
-  pub fn show(&self) -> bool { self.active.as_ref().is_some_and(|active| active.visible) }
+  /// True while a decoder is running for the current song, i.e. a video is
+  /// (or is about to be) presented as the background.
+  pub fn playing(&self) -> bool { self.active.is_some() }
 
   pub fn sprite(&self) -> Option<Entity> { self.active.as_ref().map(|active| active.sprite) }
 
@@ -101,9 +171,17 @@ impl VideoState {
   }
 }
 
-fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
+/// Spawns a decoder for `path`, starting at source second `start` (`0.0` plays
+/// from the beginning). Input seeking keeps the restart cheap enough for a
+/// pause/resume.
+fn spawn_ffmpeg(path: &Path, start: f32) -> Option<(Child, Receiver<Vec<u8>>)> {
   let filter = format!("scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,crop={VIDEO_WIDTH}:{VIDEO_HEIGHT}");
-  let mut child = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+  let mut command = Command::new("ffmpeg");
+  command.args(["-v", "error", "-nostdin"]);
+  if start > 0.0 {
+    command.args(["-ss", &format!("{start:.3}")]);
+  }
+  let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
   let mut stdout = child.stdout.take()?;
   let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(6);
   let frame_bytes = (VIDEO_WIDTH * VIDEO_HEIGHT * 4) as usize;
@@ -122,4 +200,82 @@ fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
     })
     .ok()?;
   Some((child, rx))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::Duration;
+
+  use super::*;
+
+  fn active(frames: Receiver<Vec<u8>>, next_index: u64) -> ActiveVideo { ActiveVideo { child: fake_child(), frames, path: PathBuf::new(), texture: Handle::default(), sprite: Entity::PLACEHOLDER, next_index, visible: false, was_playing: true } }
+
+  #[test]
+  fn stopped_clock_never_advances_the_frame_target() {
+    for time in [-3.0, 0.0, 4.0, 120.0] {
+      assert_eq!(target_frame(time, false), None, "time {time}");
+    }
+    assert_eq!(target_frame(-3.0, true), Some(0));
+    assert_eq!(target_frame(2.0, true), Some(60));
+  }
+
+  #[test]
+  fn drain_stops_at_the_target_and_ignores_later_frames() {
+    let (tx, rx) = sync_channel(8);
+    for frame in 0..4u8 {
+      tx.send(vec![frame]).unwrap();
+    }
+    drop(tx);
+    let mut active = active(rx, 0);
+    // Only the frames up to the clock are taken; the rest stay queued.
+    let newest = drain(&mut active, 1);
+    assert_eq!(newest.as_deref(), Some(&[1u8][..]));
+    assert_eq!(active.next_index, 2);
+  }
+
+  #[test]
+  fn a_resume_seeks_instead_of_replaying_the_pause_gap() {
+    // Waking up after a pause must jump to the clock, however small the gap.
+    assert!(should_seek(true, 180, 181));
+    // Resuming without the clock moving needs no restart.
+    assert!(!should_seek(true, 180, 180));
+    // Steady playback tolerates a slow decoder but not a whole second of lag.
+    assert!(!should_seek(false, 180, 210));
+    assert!(should_seek(false, 180, 211));
+  }
+
+  /// A resume must present the frame for the current timestamp rather than the
+  /// queued pause point, so the decoder is restarted with an input seek.
+  #[test]
+  fn seeking_starts_the_decoder_at_the_requested_time() {
+    let path = std::env::temp_dir().join(format!("beatforge-seek-{}.mp4", std::process::id()));
+    let generated = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=lime:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=4"]).args(["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]", "-map", "[v]", "-g", "15", "-c:v", "libx264"]).arg(&path).status().expect("ffmpeg available");
+    assert!(generated.success(), "could not build the test clip");
+
+    assert_eq!(first_frame_color(&path, 0.0), 'r', "frame 0 is the red segment");
+    // Second 9 lies in the blue segment (8–12); a non-seeking resume would
+    // still be showing the red/green of the pause point.
+    assert_eq!(first_frame_color(&path, 9.0), 'b', "the seek lands on second 9");
+    let _ = std::fs::remove_file(&path);
+  }
+
+  /// Dominant channel of the first RGBA frame the decoder delivers.
+  fn first_frame_color(path: &Path, start: f32) -> char {
+    let (mut child, frames) = spawn_ffmpeg(path, start).expect("decoder starts");
+    let frame = frames.recv_timeout(Duration::from_secs(60)).expect("decoder delivers a frame");
+    let _ = child.kill();
+    let _ = child.wait();
+    let center = ((VIDEO_HEIGHT / 2 * VIDEO_WIDTH + VIDEO_WIDTH / 2) * 4) as usize;
+    let [r, g, b, _] = [frame[center], frame[center + 1], frame[center + 2], frame[center + 3]];
+    if r > g && r > b {
+      'r'
+    } else if g > r && g > b {
+      'g'
+    } else {
+      'b'
+    }
+  }
+
+  /// Spawns a short-lived process so `Child` fields are never null.
+  fn fake_child() -> Child { Command::new("true").spawn().expect("spawn true") }
 }

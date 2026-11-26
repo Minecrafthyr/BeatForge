@@ -46,7 +46,11 @@ fn main() {
     .add_systems(Startup, (textures::setup_assets, setup_camera, background::spawn_background).chain())
     .add_systems(PreUpdate, (app::update_fps, app::update_background_state))
     .add_systems(Update, (app::poll_load, app::poll_picker, app::handle_drops, app::persist_settings.run_if(app::settings_need_sync), app::sync_background_update_mode, apply_window_settings))
-    .add_systems(Update, (background::update_custom_background.run_if(app::window_visible), background::update_background.run_if(app::window_visible)).chain())
+    // Ordered after the gameplay input/clock systems so the wallpaper frame
+    // clock sees this frame's pause state and freezes behind the pause screen
+    // instead of animating on. The song video follows the same `Gameplay` state
+    // in `game::update_video`.
+    .add_systems(Update, (background::update_custom_background.run_if(app::window_visible), background::update_background.run_if(app::window_visible)).chain().after(game::handle_keys))
     .add_systems(Last, limit_fps)
     .add_systems(Update, menu_capture.run_if(in_state(Screen::Menu)))
     .add_systems(Update, preview_capture)
@@ -61,6 +65,7 @@ fn main() {
         game::enforce_pause,
         game::update_resume,
         game::advance_clock,
+        game::dev_pause_controls,
         game::handle_keys.run_if(app::window_visible),
         game::judge_autoplay,
         game::resolve_notes,
@@ -77,6 +82,7 @@ fn main() {
         .run_if(in_state(Screen::Game)),
     )
     .add_systems(Update, (game::restart_failed_run, game::finish_song, game::capture_screenshot, benchmark_fps).chain().run_if(in_state(Screen::Game)).after(game::update_video))
+    .add_systems(Update, game::advance_result_loop.run_if(in_state(Screen::Result)))
     .add_systems(OnExit(Screen::Game), game::cleanup_game);
   ui::register(&mut app);
   app.run();
@@ -171,6 +177,8 @@ BeatForge — 把音频（或视频中的声音）变成音游谱面
   --rate <倍率>                  指定初始播放倍速（0.5–2.0）
   --capture <秒>                 第 N 秒截取一帧后退出
   --out <路径>                   截图输出路径（默认 beatforge-shot.png）
+  --pause-at <秒>                第 N 秒暂停歌曲（开发用，模拟按下 Esc）
+  --resume-after <秒>            暂停 N 秒后自动继续（开发用）
   --menu-shot <路径>             菜单截图后退出（开发用）
   --preview-shot <路径>          外观与预览页截图后退出（开发用）
   --benchmark <秒>               运行指定秒数并输出 FPS 后退出
@@ -213,6 +221,14 @@ fn parse_args() -> Result<StartOptions, String> {
     }
     "--out" => {
       options.capture_path = Some(PathBuf::from(args.next().ok_or("--out 需要一个路径")?));
+    }
+    "--pause-at" => {
+      let value = args.next().ok_or("--pause-at 需要一个秒数")?;
+      options.pause_at = Some(value.parse::<f32>().map_err(|_| format!("无效的暂停时间：{value}"))?);
+    }
+    "--resume-after" => {
+      let value = args.next().ok_or("--resume-after 需要一个秒数")?;
+      options.resume_after = Some(value.parse::<f32>().map_err(|_| format!("无效的继续时间：{value}"))?);
     }
     "--menu-shot" => {
       options.capture_menu = Some(PathBuf::from(args.next().ok_or("--menu-shot 需要一个路径")?));

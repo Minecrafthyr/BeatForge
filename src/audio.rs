@@ -187,6 +187,11 @@ impl AudioEngine {
   }
 
   pub fn error(&self) -> Option<&str> { self.error.as_deref() }
+
+  /// Device-free engine for logic tests: every call is a no-op and
+  /// [`AudioEngine::is_active`] stays false, like a machine without audio.
+  #[cfg(test)]
+  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
 }
 
 /// Uses ffmpeg's `atempo` filter (chained outside 0.5–2.0×) to change tempo

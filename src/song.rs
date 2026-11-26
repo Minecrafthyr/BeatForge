@@ -387,9 +387,10 @@ impl AppData {
     self.persist_song();
   }
 
-  /// Appends a finished play to the song's history and persists it.
+  /// Appends a finished play to the song's history and persists it. Automatic
+  /// demo runs are skipped so they never pollute the history or the best score.
   pub fn record_result(&mut self, result: &RunResult) {
-    if self.song_hash.is_none() {
+    if self.song_hash.is_none() || result.autoplay {
       return;
     }
     let chart = self.chart_index.and_then(|index| self.song.charts.get(index)).map(|setting| setting.name.clone());
@@ -405,6 +406,32 @@ impl AppData {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// Automatic demo runs must leave the history — and therefore the best
+  /// score and the on-disk file — exactly as a manual run found them.
+  #[test]
+  fn autoplay_runs_are_not_recorded_in_the_history() {
+    let path = song_path(hash_bytes(b"autoplay-test"));
+    let manual = SongData { history: vec![PlayRecord { score: 4321, accuracy: 0.9, ..Default::default() }], ..Default::default() };
+    write_song(&path, &manual).unwrap();
+    let hash = hash_bytes(b"autoplay-test");
+    assert_eq!(song_path(hash), path, "the test writes to the song's real location");
+    let mut data = AppData::new(&crate::app::StartOptions::default());
+    data.song_hash = Some(hash);
+    data.song = read_song(&path);
+
+    let demo = RunResult { title: String::new(), difficulty: 5, score: 1_000_000, perfect: 100, good: 0, normal: 0, miss: 0, max_combo: 100, notes: 100, accuracy: 1.0, full_combo: true, rate: 1.0, average_offset_ms: None, autoplay: true, best_score: None };
+    data.record_result(&demo);
+    assert_eq!(data.song.history.len(), 1, "a demo run must not append to the history");
+    assert_eq!(data.song.best().map(|record| record.score), Some(4321));
+    assert_eq!(read_song(&path).history.len(), 1, "a demo run must not rewrite the song file");
+
+    let play = RunResult { score: 5000, accuracy: 0.95, autoplay: false, ..demo };
+    data.record_result(&play);
+    assert_eq!(data.song.history.len(), 2, "a manual run is still recorded");
+    assert_eq!(read_song(&path).history.len(), 2);
+    let _ = std::fs::remove_file(&path);
+  }
 
   #[test]
   fn hash_is_stable_and_sensitive() {

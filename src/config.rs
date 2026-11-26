@@ -234,9 +234,7 @@ pub fn record_recent(recent: &mut Vec<RecentSong>, path: String, hash: u64, titl
     recent.insert(0, RecentSong { path, hash, title, opened_at });
     recent.truncate(RECENT_LIMIT);
   }
-  previous_path_hash
-    .filter(|old| *old != hash)
-    .map(|old| format!("文件内容已变化（哈希 {old:016x} → {hash:016x}），已作为新的谱面记录保存。"))
+  previous_path_hash.filter(|old| *old != hash).map(|old| format!("文件内容已变化（哈希 {old:016x} → {hash:016x}），已作为新的谱面记录保存。"))
 }
 
 /// Everything written to the user's configuration file.
