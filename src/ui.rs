@@ -7,10 +7,10 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 pub use preview::preview_ui;
 
-use crate::app::{AppData, Appearance, FilePicker, FpsCounter, FpsLimit, PreviewPanel, Screen, SettingsPanel, TextContrast};
+use crate::app::{AppData, Appearance, BackgroundState, FilePicker, FpsCounter, FpsLimit, PreviewPanel, RecentPanel, RESULT_LOOP_DELAY, Screen, SettingsPanel, TextContrast};
 use crate::audio::AudioEngine;
 use crate::chart::Chart;
-use crate::config::{BandGain, BandGate};
+use crate::config::{BandGain, BandGate, RestartThreshold};
 use crate::difficulty;
 use crate::game::{Gameplay, begin_resume};
 use crate::input::KeyMode;
@@ -106,6 +106,15 @@ fn card(appearance: &Appearance) -> egui::Frame {
   egui::Frame::new().fill(fill).inner_margin(egui::Margin::same(12)).corner_radius(10).stroke(egui::Stroke::new(1.0, tint_color(appearance.tint, 0.16)))
 }
 
+/// Opaque frame for modals that cover another egui screen. The normal panel
+/// frame is intentionally translucent, which would let the menu text show
+/// through the past-charts list.
+fn modal_frame(appearance: &Appearance) -> egui::Frame {
+  let tint = appearance.tint;
+  let fill = egui::Color32::from_rgb((8.0 + tint[0].clamp(0.0, 1.0) * 14.0) as u8, (12.0 + tint[1].clamp(0.0, 1.0) * 18.0) as u8, (20.0 + tint[2].clamp(0.0, 1.0) * 22.0) as u8);
+  egui::Frame::new().fill(fill).inner_margin(egui::Margin::same(22)).corner_radius(18).stroke(egui::Stroke::new(1.0, tint_color(appearance.tint, 0.28)))
+}
+
 fn apply_contrast_style(ctx: &egui::Context, appearance: &Appearance) {
   let color = match appearance.text_contrast {
   TextContrast::None => TEXT,
@@ -120,6 +129,23 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) { ui.label(egui::RichText::new(text).size(11.5).color(MUTED)); }
+
+/// One-line label that elides anything past `max_width`, keeping very long
+/// titles and paths from widening fixed-size panels. The full text is shown on
+/// hover.
+fn clipped_label(ui: &mut egui::Ui, text: &str, rich: egui::RichText, max_width: f32) -> egui::Response {
+  let width = max_width.min(ui.available_width()).max(1.0);
+  let layout = egui::Layout::left_to_right(egui::Align::Center);
+  let response = ui.allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), layout, |ui| ui.add(egui::Label::new(rich).truncate())).inner;
+  response.on_hover_text(text)
+}
+
+fn open_recent_panel(panel: &mut RecentPanel, data: &AppData) {
+  panel.open = true;
+  panel.error = None;
+  panel.selected = (!data.recent.is_empty()).then_some(0);
+  panel.path_input = data.recent.first().map_or_else(String::new, |entry| entry.path.clone());
+}
 
 fn section_separator(ui: &mut egui::Ui) {
   ui.add_space(4.0);
@@ -225,6 +251,7 @@ const TIP_LENIENCY_MULT: Tip = Tip::new("宽容度倍率", "对完美 / 良好 /
 const TIP_NOTE_SPEED_MULT: Tip = Tip::new("音符流速倍率", "只改变视觉下落速度，不改变判定时间。", "1.00");
 const TIP_NOTE_SIZE: Tip = Tip::new("音符大小倍率", "统一缩放全部音符贴图与长按圆柱。", "1.00");
 const TIP_MEDIA: Tip = Tip::new("媒体", "拖入音频或视频文件，或浏览选择；内置演示会合成一段可玩的示例曲目。", "内置演示");
+const TIP_RECENT: Tip = Tip::new("过去谱面", "列出最近打开过的曲目及其谱面记录，可切换回之前的曲目。载入时使用记录中的文件路径，路径可以手动修改；文件不存在时会报错且不改变当前曲目，文件内容变化时会新增一条记录。", "空");
 const TIP_NOTES: Tip = Tip::new("音符类型", "经过 = 按住或刚按过即可，无需专门按下 · 打击 = 按下 · 长按 = 按住到尾。", "—");
 const TIP_HIT_OFFSET: Tip = Tip::new("命中偏移", "只平移判定时刻，不移动音符；正值判定更晚，适合声音比画面慢。结算的平均偏移可用来校准这个值。", "0 ms");
 const TIP_VOLUME: Tip = Tip::new("音量", "歌曲整体音量倍率；0 为静音，2.0 为两倍。修改会立即应用到当前歌曲，也决定命中音效音量。", "1.00");
@@ -234,6 +261,9 @@ const TIP_HIT_SOUND: Tip = Tip::new("命中音效", "命中时播放短促点击
 const TIP_SHOW_FPS: Tip = Tip::new("显示 FPS", "在游玩界面右下角显示实时帧率。", "关");
 const TIP_DISABLE_VIDEO: Tip = Tip::new("禁用视频", "视频只作为背景；关闭后仍会从视频音轨生成谱面。下次开始游玩时生效。", "关");
 const TIP_AUTOPLAY: Tip = Tip::new("自动演示", "全部音符自动判定为完美，用来预览谱面。", "关");
+const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后自动重开同一首曲目。结算界面会停留几秒，可在结算界面或设置中随时关闭。", "关");
+const TIP_RESTART_THRESHOLD: Tip = Tip::new("失误重开", "出现低于所选等级的判定时立即从曲目开头重开，本次游玩不记入历史。完美 = 出现良好及以下就重开；良好 = 出现偏移或错过就重开；偏移 = 出现错过就重开。", "关闭");
+const TIP_BACKGROUND_PAUSE: Tip = Tip::new("后台暂停", "窗口失去焦点、被遮挡或最小化时自动暂停歌曲。关闭后切到后台仍会继续游戏；无论此选项如何，后台都不会渲染画面。", "关");
 const TIP_FADE_INFO: Tip = Tip::new("开始后淡出信息", "歌曲开始 4 秒后淡出曲目与按键提示；关闭后它们会一直保持不透明。", "开");
 const TIP_KEY_LABELS: Tip = Tip::new("显示按键提示", "在判定线下方显示每列绑定的按键。", "开");
 const TIP_TOP_INFO: Tip = Tip::new("显示右上角信息", "在右上角显示曲名、难度与按键。", "开");
@@ -252,6 +282,33 @@ const TIP_CHART_LIST: Tip = Tip::new("谱面设置", "保存当前的分析（�
 const TIP_HISTORY: Tip = Tip::new("游玩历史", "每次结算都会记录在这里，按时间倒序显示等级、分数、准确率与判定分布。", "空");
 const TIP_CONTINUE: Tip = Tip::new("继续", "继续后会先倒计时 3 秒，期间时钟与音频保持暂停。", "—");
 const TIP_START: Tip = Tip::new("开始游玩", "载入当前谱面并开始游戏；游戏中按 Esc 暂停。", "—");
+
+/// Gameplay-wide options shared by the main menu, detailed settings and the
+/// appearance page: single-song loop, automatic restart threshold and the
+/// background pause switch.
+fn play_options_ui(ui: &mut egui::Ui, data: &mut AppData) {
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::LoopSong);
+    let response = ui.checkbox(&mut data.params.loop_song, "单曲循环");
+    explain(&response, &TIP_LOOP_SONG);
+    manual_on_change(data, Field::LoopSong, &response);
+    source_chip(ui, data, Field::BackgroundPause);
+    let response = ui.checkbox(&mut data.params.background_pause, "后台暂停");
+    explain(&response, &TIP_BACKGROUND_PAUSE);
+    manual_on_change(data, Field::BackgroundPause, &response);
+  });
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::RestartThreshold);
+    label_tip(ui, "失误重开", &TIP_RESTART_THRESHOLD);
+    for (threshold, label) in RestartThreshold::OPTIONS {
+      let response = ui.selectable_value(&mut data.params.restart_threshold, threshold, label);
+      let tip = Tip { title: "失误重开", detail: threshold.description(), default: "关闭" };
+      explain(&response, &tip);
+      manual_on_change(data, Field::RestartThreshold, &response);
+    }
+  });
+  hint(ui, "失误重开会立即从曲目开头重来，本次游玩不会写入历史。");
+}
 
 fn menu_zoom(ctx: &egui::Context, windows: &Query<&Window, With<PrimaryWindow>>) {
   let Some(window) = windows.iter().next() else { return };
@@ -298,7 +355,7 @@ fn open_preview(preview: &mut PreviewPanel, from_pause: bool) {
   preview.auto_test = false;
 }
 
-pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, windows: Query<&Window, With<PrimaryWindow>>, config: Option<Res<crate::app::ConfigSync>>) {
+pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, mut recent: ResMut<RecentPanel>, windows: Query<&Window, With<PrimaryWindow>>, config: Option<Res<crate::app::ConfigSync>>) {
   if settings.open || preview.open {
     return;
   }
@@ -348,7 +405,8 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
       card(&data.appearance).show(left, |ui| {
         match &data.media {
         Some(media) => {
-          ui.label(egui::RichText::new(&media.info.title).size(15.0).strong().color(TEXT));
+          let title = media.info.title.clone();
+          clipped_label(ui, &title, egui::RichText::new(&title).size(15.0).strong().color(TEXT), ui.available_width());
           let mut meta = format!("{}  ·  {}", format_time(media.duration()), format_channels(media.info.audio_channels));
           if media.info.has_video {
             meta.push_str(&format!("  ·  视频 {}×{}", media.info.width, media.info.height));
@@ -373,10 +431,18 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
             if demo.clicked() {
               data.begin_demo();
             }
+            let recent_button = ui.button("过去谱面…");
+            explain(&recent_button, &TIP_RECENT);
+            if recent_button.clicked() {
+              open_recent_panel(&mut recent, data);
+            }
           });
         }
         if let Some(error) = &data.error {
           ui.label(egui::RichText::new(error).size(11.5).color(DANGER));
+        }
+        if let Some(notice) = &data.recent_notice {
+          ui.label(egui::RichText::new(notice).size(11.5).color(GOLD));
         }
       });
       left.add_space(6.0);
@@ -428,7 +494,9 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
           ui.add_space(6.0);
           if let Some(media) = &data.media {
             ui.horizontal(|ui| {
-              ui.label(egui::RichText::new(&media.info.title).size(14.0).strong());
+              let title = media.info.title.clone();
+              let width = (ui.available_width() - 62.0).max(80.0);
+              clipped_label(ui, &title, egui::RichText::new(&title).size(14.0).strong(), width);
               ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(format_time(media.duration())).size(11.0).color(MUTED));
               });
@@ -449,8 +517,14 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
             let response = ui.checkbox(&mut data.params.autoplay, "自动演示");
             explain(&response, &TIP_AUTOPLAY);
             manual_on_change(data, Field::Autoplay, &response);
-            hint(ui, "命中特效与音效在“外观与预览”中调整。");
+            let response = ui.checkbox(&mut data.params.loop_song, "单曲循环");
+            explain(&response, &TIP_LOOP_SONG);
+            manual_on_change(data, Field::LoopSong, &response);
+            let response = ui.checkbox(&mut data.params.background_pause, "后台暂停");
+            explain(&response, &TIP_BACKGROUND_PAUSE);
+            manual_on_change(data, Field::BackgroundPause, &response);
           });
+          hint(ui, "失误重开在“详细设置 → 玩法”中调整；以上选项会随设置保存。");
         });
         ui.add_space(6.0);
         heading(ui, "谱面");
@@ -492,7 +566,9 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
     ui.add_space(4.0);
     ui.separator();
     ui.horizontal(|ui| {
-      hint(ui, &data.status);
+      let status = data.status.clone();
+      let width = (ui.available_width() - 150.0).max(120.0);
+      clipped_label(ui, &status, egui::RichText::new(&status).size(11.5).color(MUTED), width);
       if let Some(error) = config.as_deref().and_then(|sync| sync.error.as_deref()) {
         ui.label(egui::RichText::new(error).size(11.0).color(DANGER));
       }
@@ -510,7 +586,7 @@ struct DetailedResult {
   reset: bool,
 }
 
-pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut settings: ResMut<SettingsPanel>, preview: Res<PreviewPanel>, windows: Query<&Window, With<PrimaryWindow>>, fps: Option<Res<FpsCounter>>, config: Option<Res<crate::app::ConfigSync>>) {
+pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut settings: ResMut<SettingsPanel>, preview: Res<PreviewPanel>, mut recent: ResMut<RecentPanel>, windows: Query<&Window, With<PrimaryWindow>>, fps: Option<Res<FpsCounter>>, config: Option<Res<crate::app::ConfigSync>>) {
   if !settings.open || preview.open {
     return;
   }
@@ -550,7 +626,7 @@ pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut se
     ui.add_space(4.0);
     ui.separator();
     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(556.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-      let result = detailed_ui(ui, &mut data, fps.as_deref(), config.as_deref().and_then(|sync| sync.error.as_deref()), show_analysis, &mut first);
+      let result = detailed_ui(ui, &mut data, fps.as_deref(), config.as_deref().and_then(|sync| sync.error.as_deref()), show_analysis, &mut first, &mut recent);
       close |= result.close;
       reset_requested |= result.reset;
     });
@@ -595,12 +671,12 @@ pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut se
     }
   }
 
-  if !modal_was_open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+  if !modal_was_open && !recent.open && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
     close_settings(&mut data, &mut settings);
   }
 }
 
-fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, config_error: Option<&str>, show_analysis: bool, first: &mut bool) -> DetailedResult {
+fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, config_error: Option<&str>, show_analysis: bool, first: &mut bool, recent: &mut RecentPanel) -> DetailedResult {
   let mut dirty = false;
   let mut close = false;
   let mut reset = false;
@@ -762,6 +838,11 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
       let response = ui.add_enabled(data.chart_index.is_some(), egui::Button::new("删除当前"));
       explain(&response, &TIP_CHART_LIST);
       delete_chart = data.chart_index.filter(|_| response.clicked());
+      let response = ui.add_enabled(!from_pause, egui::Button::new("过去谱面…"));
+      explain(&response, &TIP_RECENT);
+      if response.clicked() {
+        open_recent_panel(recent, data);
+      }
     });
   });
   if !has_song {
@@ -780,7 +861,13 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
   for (index, chart) in charts.iter().enumerate() {
     ui.horizontal(|ui| {
       let selected = data.chart_index == Some(index);
-      let response = ui.selectable_label(selected, egui::RichText::new(&chart.name).size(12.5));
+      let name_width = (ui.available_width() - 320.0).max(120.0);
+      let response = ui
+        .scope(|ui| {
+          ui.set_max_width(name_width);
+          ui.add(egui::Button::selectable(selected, egui::RichText::new(&chart.name).size(12.5)).truncate())
+        })
+        .inner;
       explain(&response, &TIP_CHART_LIST);
       if response.clicked() && !from_pause {
         load_chart = Some(index);
@@ -798,6 +885,9 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
   }
   if let Some(error) = &data.song_error {
     ui.label(egui::RichText::new(error).size(11.5).color(DANGER));
+  }
+  if let Some(notice) = &data.recent_notice {
+    ui.label(egui::RichText::new(notice).size(11.5).color(GOLD));
   }
 
   section(ui, "游玩历史", first);
@@ -846,6 +936,9 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
       dirty = true;
     }
   });
+
+  section(ui, "玩法", first);
+  play_options_ui(ui, data);
 
   section(ui, "手动调整", first);
   ui.horizontal(|ui| {
@@ -983,7 +1076,7 @@ fn history_row(ui: &mut egui::Ui, record: &PlayRecord) {
     }
     ui.label(egui::RichText::new(format!("×{:.2}", record.rate)).size(10.0).color(MUTED));
     if let Some(chart) = &record.chart {
-      ui.label(egui::RichText::new(chart).size(10.0).color(MUTED));
+      clipped_label(ui, chart, egui::RichText::new(chart).size(10.0).color(MUTED), 100.0);
     }
   });
   let offset = record.average_offset_ms.map_or_else(|| "—".to_owned(), |value| format!("{value:+.0} ms"));
@@ -1181,11 +1274,23 @@ pub fn pause_ui(mut contexts: EguiContexts, game: Option<ResMut<Gameplay>>, mut 
   }
 }
 
-pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
+pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>, time: Res<Time>, background: Res<BackgroundState>) {
   let Some(result) = data.result.clone() else { return };
+  if data.params.loop_song && !background.inactive {
+    data.result_loop_remaining = (data.result_loop_remaining - time.delta_secs()).max(0.0);
+    if data.result_loop_remaining <= 0.0 {
+      data.result = None;
+      data.ensure_chart();
+      next.set(Screen::Game);
+      return;
+    }
+  }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   reset_zoom(ctx);
   apply_contrast_style(ctx, &data.appearance);
+  if data.params.loop_song {
+    ctx.request_repaint();
+  }
   let grade_color = match result.grade() {
   "SSS" | "S" => GOLD,
   "A" => ACCENT,
@@ -1194,7 +1299,9 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
   };
   egui::Window::new("result").title_bar(false).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(620.0, 630.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
     ui.vertical_centered(|ui| {
-      ui.label(egui::RichText::new(&result.title).size(15.0).color(MUTED));
+      let title = result.title.clone();
+      let width = ui.available_width();
+      clipped_label(ui, &title, egui::RichText::new(&title).size(15.0).color(MUTED), width);
       ui.label(egui::RichText::new(result.grade()).size(74.0).strong().color(grade_color));
       ui.label(egui::RichText::new(format!("{:07}", result.score)).size(30.0).strong().color(TEXT));
       ui.label(egui::RichText::new(if result.full_combo { "FULL COMBO" } else { "CLEAR" }).size(13.0).color(if result.full_combo { GOLD } else { MUTED }));
@@ -1231,16 +1338,32 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
       };
       result_row(ui, "与最佳差值", delta_text, delta_color);
     });
-    ui.add_space(14.0);
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+      let mut looping = data.params.loop_song;
+      let response = ui.checkbox(&mut looping, "单曲循环");
+      explain(&response, &TIP_LOOP_SONG);
+      if response.changed() {
+        data.params.loop_song = looping;
+        data.mark_manual(Field::LoopSong);
+        data.result_loop_remaining = if looping { RESULT_LOOP_DELAY } else { 0.0 };
+      }
+      if looping {
+        hint(ui, &format!("{:.0} 秒后自动重开", data.result_loop_remaining.max(0.0).ceil()));
+      }
+    });
+    ui.add_space(8.0);
     let width = ui.available_width();
     if ui.add_sized([width, 42.0], egui::Button::new(egui::RichText::new("再来一次").size(16.0).strong().color(egui::Color32::from_rgb(7, 15, 22))).fill(ACCENT)).clicked() {
       data.result = None;
+      data.result_loop_remaining = 0.0;
       data.ensure_chart();
       next.set(Screen::Game);
     }
     ui.add_space(6.0);
     if ui.add_sized([width, 34.0], egui::Button::new(egui::RichText::new("回到菜单").size(13.0))).clicked() {
       data.result = None;
+      data.result_loop_remaining = 0.0;
       next.set(Screen::Menu);
     }
   });
@@ -1252,15 +1375,162 @@ fn result_row(ui: &mut egui::Ui, label: &str, value: String, color: egui::Color3
   ui.end_row();
 }
 
+/// Overlay listing previously opened files. Entered from either the menu or
+/// the detailed settings, so it is drawn after both of them.
+pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>) {
+  if !panel.open {
+    return;
+  }
+  let Ok(ctx) = contexts.ctx_mut() else { return };
+  apply_contrast_style(ctx, &data.appearance);
+  let entries = data.recent.clone();
+  let current_hash = data.song_hash;
+  let selected = panel.selected.filter(|&index| index < entries.len());
+  let mut close = false;
+  let mut select = None;
+  let mut open_path = None;
+  let mut remove = None;
+
+  let modal = egui::Modal::new(egui::Id::new("beatforge-recent")).frame(modal_frame(&data.appearance)).show(ctx, |ui| {
+    ui.set_width(720.0);
+    ui.horizontal(|ui| {
+      ui.label(egui::RichText::new("过去谱面").size(22.0).strong().color(ACCENT));
+      ui.label(egui::RichText::new("按最近打开时间排序；选择一条记录即可切换曲目。").size(11.5).color(MUTED));
+      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if ui.button("关闭").clicked() {
+          close = true;
+        }
+      });
+    });
+    ui.add_space(4.0);
+    ui.separator();
+
+    if entries.is_empty() {
+      ui.add_space(10.0);
+      hint(ui, "还没有打开过可重新载入的文件。载入音频或视频后会自动记录在这里。");
+      ui.add_space(10.0);
+    } else {
+      egui::ScrollArea::vertical().max_height(250.0).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+        for (index, entry) in entries.iter().enumerate() {
+          let is_selected = selected == Some(index);
+          ui.horizontal(|ui| {
+            let title_width = (ui.available_width() - 300.0).max(120.0);
+            let title = ui
+              .scope(|ui| {
+                ui.set_max_width(title_width);
+                ui.add(egui::Button::selectable(is_selected, egui::RichText::new(&entry.title).size(12.5)).truncate())
+              })
+              .inner;
+            if title.clicked() {
+              select = Some(index);
+            }
+            if current_hash == Some(entry.hash) {
+              ui.label(egui::RichText::new("当前").size(10.0).strong().color(ACCENT));
+            }
+            ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.0).color(MUTED));
+            ui.label(egui::RichText::new(entry.when()).size(10.0).color(MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+              if ui.small_button("打开").clicked() {
+                select = Some(index);
+                open_path = Some(entry.path.clone());
+              }
+            });
+          });
+          let missing = !std::path::Path::new(&entry.path).is_file();
+          let path_width = ui.available_width().max(80.0);
+          clipped_label(ui, &entry.path, egui::RichText::new(&entry.path).size(10.5).color(if missing { DANGER } else { MUTED }), path_width);
+          if index + 1 < entries.len() {
+            ui.add_space(2.0);
+          }
+        }
+      });
+    }
+
+    section_separator(ui);
+    if let Some(entry) = selected.and_then(|index| entries.get(index)) {
+      let song = crate::song::load_song(entry.hash);
+      let missing = !std::path::Path::new(&entry.path).is_file();
+      ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("谱面记录").size(12.5).strong().color(ACCENT));
+        ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.5).color(MUTED));
+        ui.label(egui::RichText::new(format!("{} 个谱面设置 · {} 次游玩", song.charts.len(), song.history.len())).size(10.5).color(MUTED));
+        if let Some(best) = song.best() {
+          ui.label(egui::RichText::new(format!("最佳 {:07} · {:.2}%", best.score, best.accuracy * 100.0)).size(10.5).color(GOLD));
+        }
+        ui.label(egui::RichText::new(if missing { "文件不存在" } else { "文件存在" }).size(10.5).color(if missing { DANGER } else { MUTED }));
+      });
+      if !song.charts.is_empty() {
+        let names: Vec<&str> = song.charts.iter().take(6).map(|chart| chart.name.as_str()).collect();
+        hint(ui, &format!("谱面设置：{}", names.join(" · ")));
+      }
+    } else {
+      hint(ui, "选择一条记录查看它的谱面设置与游玩记录，或直接在下方输入路径。");
+    }
+
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("文件路径（可手动修改）").size(11.5).color(MUTED));
+    let path_response = ui.add(egui::TextEdit::singleline(&mut panel.path_input).desired_width(f32::INFINITY).hint_text("音频或视频的完整路径"));
+    if path_response.changed() {
+      panel.error = None;
+    }
+    ui.horizontal(|ui| {
+      let open = egui::Button::new(egui::RichText::new("打开").size(13.0).strong().color(egui::Color32::from_rgb(7, 15, 22))).fill(ACCENT);
+      if ui.add(open).clicked() {
+        open_path = Some(panel.path_input.clone());
+      }
+      let remove_button = ui.add_enabled(selected.is_some(), egui::Button::new("移除记录"));
+      if remove_button.clicked() {
+        remove = selected;
+      }
+      hint(ui, "打开失败会保留当前曲目与页面。");
+    });
+    if let Some(error) = &panel.error {
+      ui.label(egui::RichText::new(error).size(11.5).color(DANGER));
+    }
+  });
+
+  if let Some(index) = select
+    && let Some(entry) = data.recent.get(index)
+  {
+    panel.selected = Some(index);
+    panel.path_input = entry.path.clone();
+    panel.error = None;
+  }
+  if let Some(index) = remove {
+    data.remove_recent(index);
+    panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
+    panel.path_input = panel.selected.and_then(|index| data.recent.get(index)).map_or_else(String::new, |entry| entry.path.clone());
+    panel.error = None;
+  }
+  if let Some(path) = open_path {
+    panel.path_input.clone_from(&path);
+    match data.open_recent(&path) {
+      Ok(()) => {
+        panel.open = false;
+        panel.error = None;
+      }
+      Err(error) => {
+        panel.error = Some(error);
+      }
+    }
+  } else if close || modal.should_close() {
+    panel.open = false;
+  }
+}
+
 pub fn register(app: &mut App) {
   app.init_resource::<SettingsPanel>();
   app.init_resource::<PreviewPanel>();
+  app.init_resource::<RecentPanel>();
   app.add_systems(EguiPrimaryContextPass, setup_egui_style);
-  app.add_systems(EguiPrimaryContextPass, menu_ui.run_if(in_state(Screen::Menu)));
-  app.add_systems(EguiPrimaryContextPass, settings_ui);
-  app.add_systems(EguiPrimaryContextPass, game_ui.run_if(in_state(Screen::Game)));
-  app.add_systems(EguiPrimaryContextPass, pause_ui.run_if(in_state(Screen::Game)));
-  app.add_systems(EguiPrimaryContextPass, result_ui.run_if(in_state(Screen::Result)));
+  app.add_systems(EguiPrimaryContextPass, menu_ui.run_if(in_state(Screen::Menu)).run_if(crate::app::window_visible));
+  app.add_systems(EguiPrimaryContextPass, settings_ui.run_if(crate::app::window_visible));
+  app.add_systems(EguiPrimaryContextPass, game_ui.run_if(in_state(Screen::Game)).run_if(crate::app::window_visible));
+  app.add_systems(EguiPrimaryContextPass, pause_ui.run_if(in_state(Screen::Game)).run_if(crate::app::window_visible));
+  app.add_systems(EguiPrimaryContextPass, result_ui.run_if(in_state(Screen::Result)).run_if(crate::app::window_visible));
   // Drawn last so the preview panel covers the pause/menu frame it replaces.
-  app.add_systems(EguiPrimaryContextPass, preview_ui);
+  app.add_systems(EguiPrimaryContextPass, preview_ui.run_if(crate::app::window_visible));
+  // The past-charts overlay sits above both the menu and the settings panel.
+  // Running it last also lets the settings panel leave Escape to the overlay.
+  app.add_systems(EguiPrimaryContextPass, recent_ui.after(menu_ui).after(settings_ui).run_if(crate::app::window_visible));
 }

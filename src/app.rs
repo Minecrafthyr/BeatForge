@@ -4,13 +4,15 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy::window::FileDragAndDrop;
+use bevy::window::{FileDragAndDrop, PrimaryWindow, WindowOccluded};
+use bevy::winit::{UpdateMode, WinitSettings};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::chart;
-use crate::config::{Params, Settings};
+use crate::config::{Params, RecentSong, Settings};
 use crate::demo::demo_media;
 use crate::loader::{LoadedMedia, load};
 use crate::song::SongData;
@@ -40,6 +42,10 @@ pub struct StartOptions {
   pub difficulty: Option<u8>,
   pub rate: Option<f32>,
 }
+
+/// Seconds the result screen waits before a looping run starts again, giving
+/// the player a moment to read the score and turn the loop off.
+pub const RESULT_LOOP_DELAY: f32 = 4.0;
 
 /// How gameplay text separates itself from the background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,10 +378,12 @@ pub enum PreviewSection {
   Lanes,
   Notes,
   Display,
+  /// Hit effects, hit sounds and the per-lane test buttons.
+  Feedback,
 }
 
 impl PreviewSection {
-  pub const ALL: [(Self, &'static str); 5] = [(Self::Interface, "界面"), (Self::Background, "背景"), (Self::Lanes, "音符列"), (Self::Notes, "音符"), (Self::Display, "游玩显示")];
+  pub const ALL: [(Self, &'static str); 6] = [(Self::Interface, "界面"), (Self::Background, "背景"), (Self::Lanes, "音符列"), (Self::Notes, "音符"), (Self::Display, "游玩显示"), (Self::Feedback, "打击效果")];
 }
 
 /// State of the dedicated appearance / preview page. Like [`SettingsPanel`] it
@@ -390,10 +398,21 @@ pub struct PreviewPanel {
   pub listening: Option<usize>,
   /// Collapse the controls so the rendered playfield fills the whole window.
   pub compact: bool,
-  /// Waiting for confirmation before restoring every option's default.
-  pub confirm_reset: bool,
   /// Fire one test hit on the next frame; used by the screenshot CLI.
   pub auto_test: bool,
+}
+
+/// The "past charts" overlay, opened from the menu and the detailed settings.
+/// It lists previously opened media files and lets one be re-opened by path.
+#[derive(Resource, Default)]
+pub struct RecentPanel {
+  pub open: bool,
+  /// Index into [`AppData::recent`] whose metadata is shown.
+  pub selected: Option<usize>,
+  /// Editable path used by the panel's "open" button.
+  pub path_input: String,
+  /// Missing-file / load error shown inside the panel.
+  pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -415,6 +434,45 @@ pub struct RunResult {
   pub average_offset_ms: Option<f32>,
   /// Best score stored for this song before this run.
   pub best_score: Option<u64>,
+}
+
+/// Whether the window is currently in the background. While inactive, the main
+/// camera is switched off so no frame is rendered or presented; gameplay keeps
+/// running unless the separate "后台暂停" option pauses it.
+#[derive(Resource, Default)]
+pub struct BackgroundState {
+  pub inactive: bool,
+  /// Last occlusion flag reported by the window backend. Minimized or fully
+  /// covered windows are treated as background even when they still own focus.
+  occluded: bool,
+}
+
+impl BackgroundState {
+  pub fn is_background(&self) -> bool { self.inactive }
+}
+
+/// Tracks window focus / occlusion and toggles the gameplay camera. Without an
+/// active camera Bevy skips acquiring a swap-chain texture and submits no draw
+/// calls, which is the strongest rendering suspension available to a desktop
+/// Bevy app.
+pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWindow>>, mut occluded_events: MessageReader<WindowOccluded>, mut state: ResMut<BackgroundState>, mut cameras: Query<&mut Camera, With<Camera2d>>) {
+  let Ok((entity, window)) = windows.single() else { return };
+  for event in occluded_events.read() {
+    if event.window == entity {
+      state.occluded = event.occluded;
+    }
+  }
+  // Focus is authoritative on Wayland, where the compositor does not report
+  // occlusion; X11 and some desktop WMs additionally report WindowOccluded,
+  // which also covers windows that are covered but still own focus.
+  let inactive = !window.focused || state.occluded;
+  if state.inactive == inactive {
+    return;
+  }
+  state.inactive = inactive;
+  for mut camera in &mut cameras {
+    camera.is_active = !inactive;
+  }
 }
 
 /// Accuracy grade shared by the result screen and the compact history list.
@@ -464,6 +522,9 @@ pub struct AppData {
   pub error: Option<String>,
   pub dirty: bool,
   pub result: Option<RunResult>,
+  /// Seconds left before the result screen restarts a looping run. Zero means
+  /// no automatic restart is pending.
+  pub result_loop_remaining: f32,
   pub autoplay: bool,
   /// Text shown in the detailed settings background path editor.
   pub background_input: String,
@@ -477,6 +538,11 @@ pub struct AppData {
   pub chart_name_input: String,
   /// Last per-song save failure, shown in the settings panel.
   pub song_error: Option<String>,
+  /// Previously opened media files, newest first.
+  pub recent: Vec<RecentSong>,
+  /// Informational message about a changed file hash, shown in the menu and
+  /// settings panels.
+  pub recent_notice: Option<String>,
   pub layers: Layers,
   pub origins: HashMap<Field, Origin>,
   load: Option<LoadJob>,
@@ -487,7 +553,8 @@ impl AppData {
     let settings = crate::config::load_settings().unwrap_or_default();
     let layers = Layers::new(&settings.params, &settings.appearance);
     let origins = layers.infer_origins(&settings.params, &settings.appearance);
-    let mut data = Self { params: settings.params, appearance: settings.appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, layers, origins, load: None };
+    let recent = settings.recent.clone();
+    let mut data = Self { params: settings.params, appearance: settings.appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
     data.background_input = data.appearance.background_path.clone();
     if options.autoplay {
       data.params.autoplay = true;
@@ -511,6 +578,7 @@ impl AppData {
   pub fn begin_demo(&mut self) {
     self.progress = 0.0;
     self.error = None;
+    self.recent_notice = None;
     self.status = "正在合成演示曲目…".into();
     self.load = Some(spawn_job("demo-load", move |send| {
       let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
@@ -521,11 +589,35 @@ impl AppData {
   pub fn begin_load(&mut self, path: PathBuf) {
     self.progress = 0.0;
     self.error = None;
+    self.recent_notice = None;
     self.status = format!("正在载入 {}…", path.file_name().map_or_else(|| "媒体".into(), |s| s.to_string_lossy().into_owned()));
     self.load = Some(spawn_job("media-load", move |send| {
       let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
       load(&path, &mut progress)
     }));
+  }
+
+  /// Starts loading a past chart's stored path. The file is checked first so a
+  /// missing file opens an error without disturbing the current song or page.
+  pub fn open_recent(&mut self, path_text: &str) -> Result<(), String> {
+    let path_text = path_text.trim();
+    if path_text.is_empty() {
+      return Err("请输入音频或视频文件的路径".into());
+    }
+    let path = PathBuf::from(path_text);
+    if !path.is_file() {
+      return Err(format!("文件不存在：{}", path.display()));
+    }
+    self.begin_load(path);
+    Ok(())
+  }
+
+  /// Removes one past-chart entry. The per-song JSON for its hash is left in
+  /// place, so re-opening the same file later restores its presets and history.
+  pub fn remove_recent(&mut self, index: usize) {
+    if index < self.recent.len() {
+      self.recent.remove(index);
+    }
   }
 
   pub fn is_loading(&self) -> bool { self.load.is_some() }
@@ -558,8 +650,10 @@ impl AppData {
           self.status = format!("已载入：{}", media.info.title);
           self.error = None;
           let (hash, title) = (media.hash, media.info.title.clone());
+          let path = media.info.path.clone();
           self.media = Some(media);
           self.open_song(hash, &title);
+          self.note_recent(&path, hash, &title);
           self.regenerate();
         }
         Err(error) => {
@@ -718,8 +812,12 @@ pub struct ConfigSync {
   pub error: Option<String>,
 }
 
+/// Skips the settings serializer on idle frames while still letting a pending
+/// debounce finish after the last edit.
+pub fn settings_need_sync(data: Res<AppData>, sync: Res<ConfigSync>) -> bool { data.is_changed() || sync.debounce > 0.0 }
+
 pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
-  let settings = Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone() };
+  let settings = Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone(), recent: data.recent.clone() };
   let Ok(encoded) = serde_json::to_string(&settings) else { return };
   if encoded == sync.snapshot {
     sync.debounce = 0.0;
@@ -745,6 +843,27 @@ pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<Co
 #[derive(Resource, Default)]
 pub struct FpsCounter {
   pub smoothed: f32,
+}
+
+/// Run condition for systems that only produce visible output. In the
+/// background the whole scene is frozen (or keeps progressing with rendering
+/// skipped), so rebuilding sprites, HUD text and egui layouts is wasted work.
+pub fn window_visible(background: Res<BackgroundState>) -> bool { !background.inactive }
+
+/// While the background-pause option is on, the app no longer needs the
+/// default 60 Hz unfocused tick: the song is paused and no frame is presented,
+/// so keep the winit wait long until focus (a window event) returns. With the
+/// option off the game keeps advancing at 10 Hz; the audio clock drives the
+/// chart clock, so chart timing is unaffected while the update count drops.
+pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>>, mut winit: ResMut<WinitSettings>) {
+  // Only an unpaused gameplay run needs background updates: it keeps the
+  // chart, audio clock and miss/restart logic advancing. Menus and the result
+  // screen are static until the window regains focus, so let winit sleep.
+  let needs_progress = !data.params.background_pause && *screen.get() == Screen::Game;
+  let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(100)) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
+  if winit.unfocused_mode != desired {
+    winit.unfocused_mode = desired;
+  }
 }
 
 pub fn update_fps(time: Res<Time>, mut fps: ResMut<FpsCounter>) {
@@ -843,5 +962,37 @@ mod tests {
     appearance.key_colors.solid = Some([0.9, 0.8, 0.7]);
     assert_eq!(appearance.key_color(3, 4), [0.9, 0.8, 0.7]);
     assert_eq!(appearance.key_color(0, 4), [0.9, 0.8, 0.7]);
+  }
+
+  #[test]
+  fn background_state_deactivates_the_camera_on_focus_loss_and_occlusion() {
+    use bevy::ecs::message::Messages;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<BackgroundState>();
+    world.init_resource::<Messages<WindowOccluded>>();
+    let window = world.spawn((Window::default(), PrimaryWindow)).id();
+    let camera = world.spawn((Camera::default(), Camera2d)).id();
+
+    world.run_system_once(update_background_state).unwrap();
+    assert!(!world.resource::<BackgroundState>().inactive);
+    assert!(world.get::<Camera>(camera).unwrap().is_active);
+
+    world.get_mut::<Window>(window).unwrap().focused = false;
+    world.run_system_once(update_background_state).unwrap();
+    assert!(world.resource::<BackgroundState>().is_background());
+    assert!(!world.get::<Camera>(camera).unwrap().is_active);
+
+    world.get_mut::<Window>(window).unwrap().focused = true;
+    world.write_message(WindowOccluded { window, occluded: true });
+    world.run_system_once(update_background_state).unwrap();
+    assert!(world.resource::<BackgroundState>().is_background());
+    assert!(!world.get::<Camera>(camera).unwrap().is_active);
+
+    world.write_message(WindowOccluded { window, occluded: false });
+    world.run_system_once(update_background_state).unwrap();
+    assert!(!world.resource::<BackgroundState>().is_background());
+    assert!(world.get::<Camera>(camera).unwrap().is_active);
   }
 }

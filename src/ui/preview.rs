@@ -6,6 +6,9 @@
 //! the game: it *is* the gameplay renderer (same sprites, textures, clock and
 //! update systems) filling the whole window, with these controls docked over
 //! it. Hit effects and sounds are tried through the same gameplay paths.
+//!
+//! The header's "重置进度" button restarts this preview run from the chart's
+//! first note; it never touches the saved settings or play history.
 
 use super::*;
 use crate::app::{HitEffect, LaneColorSet, LaneStyle, PreviewSection};
@@ -13,7 +16,7 @@ use crate::chart::NoteKind;
 use crate::game::Gameplay;
 use crate::{background, input};
 
-const TIP_HIT_TEST: Tip = Tip::new("打击效果测试", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
+const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
 
 #[derive(Clone, Copy)]
 enum ColorKind {
@@ -70,7 +73,6 @@ fn close_preview(data: &mut AppData, panel: &mut PreviewPanel) {
   }
   panel.open = false;
   panel.listening = None;
-  panel.confirm_reset = false;
   panel.auto_test = false;
   if !panel.from_pause && data.dirty {
     data.regenerate();
@@ -126,6 +128,7 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
 
   let background_message = custom.as_deref().and_then(|background| background.message.as_deref());
   let mut close = false;
+  let mut restart_progress = false;
   let mut listen_sound = false;
 
   if panel.compact {
@@ -159,8 +162,10 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
             if ui.button("隐藏").clicked() {
               panel.compact = true;
             }
-            if ui.button("重置").on_hover_text("恢复所有选项的默认值；谱面设置与游玩历史保留").clicked() {
-              panel.confirm_reset = true;
+            let reset = ui.add_enabled(!panel.from_pause, egui::Button::new("重置进度"));
+            let reset = if panel.from_pause { reset.on_disabled_hover_text("暂停中打开预览时不重置进度；返回后可继续游玩") } else { reset.on_hover_text("回到曲目开头重新自动演示；清空本次预览进度与命中特效") };
+            if reset.clicked() {
+              restart_progress = true;
             }
           });
         });
@@ -177,54 +182,29 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
           }
         });
         ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-          match panel.section {
-          PreviewSection::Interface => interface_tab(ui, &mut data),
-          PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message),
-          PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
-          PreviewSection::Notes => notes_tab(ui, &mut data),
-          PreviewSection::Display => display_tab(ui, &mut data),
-          }
-          ui.add_space(6.0);
-          section_separator(ui);
-          feedback_tab(ui, &mut data, &mut tests, &mut listen_sound);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| match panel.section {
+        PreviewSection::Interface => interface_tab(ui, &mut data),
+        PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message),
+        PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
+        PreviewSection::Notes => notes_tab(ui, &mut data),
+        PreviewSection::Display => display_tab(ui, &mut data),
+        PreviewSection::Feedback => feedback_tab(ui, &mut data, &mut tests, &mut listen_sound),
         });
       });
     });
   }
 
-  let modal_was_open = panel.confirm_reset;
-  if modal_was_open {
-    let mut confirm = false;
-    let mut cancel = false;
-    let modal = egui::Modal::new(egui::Id::new("beatforge-preview-reset")).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
-      ui.set_max_width(430.0);
-      ui.label(egui::RichText::new("重置所有选项？").size(20.0).strong().color(DANGER));
-      ui.add_space(6.0);
-      ui.label("这会恢复分析、外观、判定、音符列与键位关联的全部默认值。");
-      ui.label("谱面设置与游玩历史会保留；此操作不可撤销。");
-      ui.add_space(12.0);
-      ui.horizontal(|ui| {
-        if ui.button("取消").clicked() {
-          cancel = true;
-        }
-        if ui.add(egui::Button::new(egui::RichText::new("确认重置").strong().color(egui::Color32::from_rgb(30, 8, 12))).fill(DANGER)).clicked() {
-          confirm = true;
-        }
-      });
-    });
-    if modal.should_close() {
-      cancel = true;
-    }
-    if confirm {
-      data.reset_settings();
-      panel.confirm_reset = false;
-    } else if cancel {
-      panel.confirm_reset = false;
-    }
+  if restart_progress && !panel.from_pause {
+    // Re-enter the gameplay state so the whole preview run (clock, notes,
+    // audio and video) is rebuilt from the chart's first note. The panel stays
+    // open and keeps its selected section.
+    panel.listening = None;
+    panel.auto_test = false;
+    next.set(Screen::Game);
+    return;
   }
 
-  let escape = !escape_consumed && panel.listening.is_none() && !typing && !modal_was_open && !panel.confirm_reset && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+  let escape = !escape_consumed && panel.listening.is_none() && !typing && ctx.input(|input| input.key_pressed(egui::Key::Escape));
   if close || escape {
     let from_pause = panel.from_pause;
     close_preview(&mut data, &mut panel);
@@ -425,14 +405,27 @@ fn display_tab(ui: &mut egui::Ui, data: &mut AppData) {
     manual_on_change(data, Field::DisableVideo, &response);
   });
   hint(ui, "“开始后淡出信息”会在歌曲开始 4 秒后淡出右上角信息与按键提示。");
+  section_separator(ui);
+  heading(ui, "玩法");
+  play_options_ui(ui, data);
+  hint(ui, "以上选项也会在菜单与“详细设置 → 玩法”中出现，并随时保存。");
 }
 
 fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, listen_sound: &mut bool) {
+  heading(ui, "打击效果");
   ui.horizontal(|ui| {
-    ui.label(egui::RichText::new("打击效果测试").size(13.0).strong().color(TEXT));
+    if ui.button("测试打击").clicked() {
+      tests.push(data.params.total_lanes().clamp(1, 8) / 2);
+    }
+    if ui.button("试听音效").clicked() {
+      *listen_sound = true;
+    }
     let info = ui.label(egui::RichText::new("ⓘ").size(12.0).color(MUTED));
     explain(&info, &TIP_HIT_TEST);
+    hint(ui, "按下列键也会测试");
   });
+  section_separator(ui);
+  heading(ui, "特效与音效");
   ui.horizontal_wrapped(|ui| {
     source_chip(ui, data, Field::EffectStyle);
     label_tip(ui, "命中特效", &TIP_EFFECT);
@@ -446,17 +439,9 @@ fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, l
     explain(&response, &TIP_HIT_SOUND);
     manual_on_change(data, Field::HitSound, &response);
   });
+  section_separator(ui);
   let lanes = data.params.total_lanes().clamp(1, 8);
-  let mid = lanes / 2;
-  ui.horizontal_wrapped(|ui| {
-    if ui.button("测试打击").clicked() {
-      tests.push(mid);
-    }
-    if ui.button("试听音效").clicked() {
-      *listen_sound = true;
-    }
-    hint(ui, "按下列键也会测试");
-  });
+  heading(ui, "逐列测试");
   ui.horizontal_wrapped(|ui| {
     for lane in 0..lanes {
       let color = data.appearance.effective_note_color(lane, lanes, NoteKind::Hit);

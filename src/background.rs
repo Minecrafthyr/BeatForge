@@ -16,7 +16,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::app::AppData;
+use crate::app::{AppData, BackgroundState};
 use crate::textures::Textures;
 use crate::video::VideoState;
 
@@ -173,7 +173,10 @@ impl CustomBackground {
 pub struct CustomBackgroundSprite;
 
 /// Applies the configured background path and advances the custom frame stream.
-pub fn update_custom_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+pub fn update_custom_background(background: Res<BackgroundState>, data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+  if background.inactive {
+    return;
+  }
   let desired = {
     let path = data.appearance.background_path.trim();
     (!path.is_empty() && !is_bundled_default(path)).then(|| PathBuf::from(path))

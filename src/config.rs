@@ -42,6 +42,53 @@ impl Default for BandGate {
   fn default() -> Self { Self::new(25.0, 120.0, 0.5) }
 }
 
+/// Lowest judgement a run may receive before it is restarted automatically.
+///
+/// The values are ordered from the strictest requirement to the most lenient:
+/// `Perfect` restarts on anything below 完美, `Good` on anything below 良好 and
+/// `Normal` on anything below 偏移 (i.e. on a miss).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RestartThreshold {
+  #[default]
+  Off,
+  Perfect,
+  Good,
+  Normal,
+}
+
+impl RestartThreshold {
+  pub const OPTIONS: [(Self, &'static str); 4] = [(Self::Off, "关闭"), (Self::Perfect, "完美"), (Self::Good, "良好"), (Self::Normal, "偏移")];
+
+  pub const fn label(self) -> &'static str {
+    match self {
+    Self::Off => "关闭",
+    Self::Perfect => "完美",
+    Self::Good => "良好",
+    Self::Normal => "偏移",
+    }
+  }
+
+  pub const fn description(self) -> &'static str {
+    match self {
+    Self::Off => "不自动重开",
+    Self::Perfect => "出现良好、偏移或错过时重开",
+    Self::Good => "出现偏移或错过时重开",
+    Self::Normal => "出现错过时重开",
+    }
+  }
+
+  /// True when a judgement worth `points` is below the configured threshold.
+  /// Misses are worth `0`, so even the most lenient threshold catches them.
+  pub const fn failed(self, points: u64) -> bool {
+    match self {
+    Self::Off => false,
+    Self::Perfect => points < 1000,
+    Self::Good => points < 700,
+    Self::Normal => points < 400,
+    }
+  }
+}
+
 /// All user-facing knobs. Difficulty presets overwrite the automatic fields;
 /// the manual fields are intentionally never touched by [`crate::difficulty`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,6 +119,14 @@ pub struct Params {
   pub autoplay: bool,
   /// Play a short click whenever a note is judged as hit.
   pub hit_sound: bool,
+  /// Automatically replay the song after a short result pause instead of
+  /// waiting for the player to start the next run.
+  pub loop_song: bool,
+  /// Restart the run as soon as a judgement below this threshold appears.
+  pub restart_threshold: RestartThreshold,
+  /// Pause the song when the window loses focus / is hidden. Rendering is
+  /// suspended in the background regardless of this option.
+  pub background_pause: bool,
   /// How physical keys are matched to lanes during judgement.
   pub key_mode: KeyMode,
   /// Automatically derived target notes per second.
@@ -84,7 +139,7 @@ pub struct Params {
 
 impl Default for Params {
   fn default() -> Self {
-    let mut p = Self { difficulty: 5, merge_channels: 2, lanes_per_channel: 2, note_speed: 790.0, leniency_scale: 1.0, rate: 1.0, leniency_mult: 1.0, note_speed_mult: 1.0, hit_offset_ms: 0.0, note_size_mult: 1.0, volume: 1.0, auto_volume: true, disable_video: false, autoplay: false, hit_sound: true, key_mode: KeyMode::Strict, density: 3.1, hold_ratio: 0.228, gain_bands: Vec::new(), gate_bands: Vec::new() };
+    let mut p = Self { difficulty: 5, merge_channels: 2, lanes_per_channel: 2, note_speed: 790.0, leniency_scale: 1.0, rate: 1.0, leniency_mult: 1.0, note_speed_mult: 1.0, hit_offset_ms: 0.0, note_size_mult: 1.0, volume: 1.0, auto_volume: true, disable_video: false, autoplay: false, hit_sound: true, loop_song: false, restart_threshold: RestartThreshold::Off, background_pause: false, key_mode: KeyMode::Strict, density: 3.1, hold_ratio: 0.228, gain_bands: Vec::new(), gate_bands: Vec::new() };
     p.gain_bands = default_gain_bands();
     p.gate_bands = default_gate_bands();
     let difficulty = p.difficulty;
@@ -140,6 +195,50 @@ pub struct Windows {
 /// follow lanes, use one solid color, or override individual lanes.
 pub const SETTINGS_VERSION: u32 = 3;
 
+/// How many previously opened files the "past charts" panel remembers.
+pub const RECENT_LIMIT: usize = 20;
+
+/// One media file that was opened before, with the content hash its chart
+/// presets and play history are stored under.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentSong {
+  /// Last known path, which can be edited from the recent panel.
+  pub path: String,
+  pub hash: u64,
+  pub title: String,
+  /// Unix timestamp of the most recent successful open.
+  pub opened_at: u64,
+}
+
+impl RecentSong {
+  /// Local `MM-DD HH:MM` label, falling back to a dash for pre-epoch times.
+  pub fn when(&self) -> String { chrono::DateTime::from_timestamp(self.opened_at as i64, 0).map_or_else(|| "—".into(), |utc| utc.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string()) }
+}
+
+/// Inserts or refreshes one recently opened file.
+///
+/// Entries are keyed by content hash: opening a moved copy updates the old
+/// entry instead of adding a duplicate. If the same path now yields a different
+/// hash, the new content is added as a separate entry and a notice is returned
+/// so the UI can explain why the list grew.
+pub fn record_recent(recent: &mut Vec<RecentSong>, path: String, hash: u64, title: String, opened_at: u64) -> Option<String> {
+  let previous_path_hash = recent.iter().find(|entry| entry.path == path).map(|entry| entry.hash);
+  if let Some(index) = recent.iter().position(|entry| entry.hash == hash) {
+    let mut entry = recent.remove(index);
+    entry.path = path;
+    entry.title = title;
+    entry.opened_at = opened_at;
+    recent.insert(0, entry);
+  } else {
+    recent.insert(0, RecentSong { path, hash, title, opened_at });
+    recent.truncate(RECENT_LIMIT);
+  }
+  previous_path_hash
+    .filter(|old| *old != hash)
+    .map(|old| format!("文件内容已变化（哈希 {old:016x} → {hash:016x}），已作为新的谱面记录保存。"))
+}
+
 /// Everything written to the user's configuration file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -147,6 +246,9 @@ pub struct Settings {
   pub version: u32,
   pub params: Params,
   pub appearance: Appearance,
+  /// Previously opened media files, newest first. Older settings files simply
+  /// start with an empty list.
+  pub recent: Vec<RecentSong>,
 }
 
 /// Location of the persisted settings.
@@ -268,7 +370,7 @@ mod tests {
     assert_eq!(p.hit_offset(), 0.2);
     p.hit_offset_ms = -9_000.0;
     assert_eq!(p.hit_offset(), -0.2);
-    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default() }).unwrap();
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: Vec::new() }).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.params.hit_offset_ms, -9_000.0);
   }
@@ -301,6 +403,41 @@ mod tests {
     assert_eq!(channel_groups(2, 1), vec![vec![0, 1]]);
     assert_eq!(channel_groups(2, 2), vec![vec![0], vec![1]]);
     assert_eq!(channel_groups(6, 2), vec![vec![0, 2, 4], vec![1, 3, 5]]);
+  }
+
+  #[test]
+  fn restart_thresholds_only_reject_judgements_below_them() {
+    assert!(!RestartThreshold::Off.failed(0));
+    assert!(RestartThreshold::Perfect.failed(700));
+    assert!(!RestartThreshold::Perfect.failed(1000));
+    assert!(RestartThreshold::Good.failed(400));
+    assert!(!RestartThreshold::Good.failed(700));
+    assert!(RestartThreshold::Normal.failed(0));
+    assert!(!RestartThreshold::Normal.failed(400));
+  }
+
+  #[test]
+  fn gameplay_defaults_keep_background_pause_off_and_loop_off() {
+    let p = Params::default();
+    assert!(!p.loop_song);
+    assert!(!p.background_pause);
+    assert_eq!(p.restart_threshold, RestartThreshold::Off);
+    let decoded: Params = serde_json::from_str("{}").unwrap();
+    assert!(!decoded.background_pause);
+    assert_eq!(decoded.restart_threshold, RestartThreshold::Off);
+  }
+
+  #[test]
+  fn settings_round_trip_keeps_and_applies_migration_defaults() {
+    let mut p = Params::default();
+    p.loop_song = true;
+    p.restart_threshold = RestartThreshold::Good;
+    p.background_pause = false;
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: Vec::new() }).unwrap();
+    let decoded: Settings = serde_json::from_str(&text).unwrap();
+    assert!(decoded.params.loop_song);
+    assert_eq!(decoded.params.restart_threshold, RestartThreshold::Good);
+    assert!(!decoded.params.background_pause);
   }
 
   #[test]
@@ -360,5 +497,50 @@ mod tests {
     assert_eq!(decoded.params.difficulty, 7);
     assert!(!decoded.params.gain_bands.is_empty());
     assert_eq!(decoded.appearance.effect_style, crate::app::HitEffect::Glow);
+    assert!(decoded.recent.is_empty());
+  }
+
+  #[test]
+  fn recent_songs_round_trip_through_settings() {
+    let mut settings = Settings::default();
+    settings.recent.push(RecentSong { path: "/music/a.flac".into(), hash: 42, title: "A".into(), opened_at: 1_700_000_000 });
+    let text = serde_json::to_string(&settings).unwrap();
+    let decoded: Settings = serde_json::from_str(&text).unwrap();
+    assert_eq!(decoded.recent, settings.recent);
+  }
+
+  #[test]
+  fn recent_songs_dedupe_by_hash_and_keep_the_newest_first() {
+    let mut recent = Vec::new();
+    assert_eq!(record_recent(&mut recent, "/old/a.flac".into(), 1, "A".into(), 10), None);
+    assert_eq!(record_recent(&mut recent, "/new/a.flac".into(), 1, "A2".into(), 20), None);
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].path, "/new/a.flac");
+    assert_eq!(recent[0].title, "A2");
+    assert_eq!(recent[0].opened_at, 20);
+    record_recent(&mut recent, "/b.flac".into(), 2, "B".into(), 30);
+    assert_eq!(recent[0].hash, 2);
+    assert_eq!(recent[1].hash, 1);
+  }
+
+  #[test]
+  fn changed_file_hash_adds_a_record_and_reports_it() {
+    let mut recent = Vec::new();
+    record_recent(&mut recent, "/song.flac".into(), 1, "Song".into(), 10);
+    let notice = record_recent(&mut recent, "/song.flac".into(), 2, "Song".into(), 20).unwrap();
+    assert!(notice.contains("哈希 0000000000000001 → 0000000000000002"));
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].hash, 2);
+    assert_eq!(recent[1].hash, 1);
+  }
+
+  #[test]
+  fn recent_song_limit_is_enforced() {
+    let mut recent = Vec::new();
+    for hash in 0..(RECENT_LIMIT as u64 + 5) {
+      record_recent(&mut recent, format!("/track-{hash}.flac"), hash, format!("Track {hash}"), hash);
+    }
+    assert_eq!(recent.len(), RECENT_LIMIT);
+    assert_eq!(recent[0].hash, RECENT_LIMIT as u64 + 4);
   }
 }

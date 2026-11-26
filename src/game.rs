@@ -10,11 +10,11 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::sprite::Anchor;
 use bevy::text::{Justify, LineBreak, TextBackgroundColor, TextLayout};
 
-use crate::app::{AppData, Appearance, FpsCounter, HitEffect, LaneStyle, PreviewPanel, RunResult, Screen, SettingsPanel, StartOptions, TextContrast};
+use crate::app::{AppData, Appearance, BackgroundState, FpsCounter, HitEffect, LaneStyle, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, SettingsPanel, StartOptions, TextContrast};
 use crate::audio::AudioEngine;
 use crate::chart::NoteKind::{Hit, Hold, Pass};
 use crate::chart::{Chart, Note};
-use crate::config::Windows;
+use crate::config::{RestartThreshold, Windows};
 use crate::input::{self, KeyMode};
 use crate::textures::{Textures, UiFont};
 use crate::video::VideoState;
@@ -191,6 +191,11 @@ pub struct Gameplay {
   pub audio_ok: bool,
   pub autoplay: bool,
   pub hit_sound: bool,
+  /// Judgements below this threshold restart the run immediately.
+  pub restart_threshold: RestartThreshold,
+  /// Set when a bad judgement requests a fresh run; consumed by
+  /// [`restart_failed_run`].
+  pub restart_pending: bool,
   pub hit_volume: f32,
   /// Main-song volume currently applied to the audio player.
   pub output_volume: f32,
@@ -270,6 +275,21 @@ pub fn begin_resume(game: &mut Gameplay, audio: &AudioEngine) {
   audio.pause();
 }
 
+/// Freezes the clock, drops every held key and pauses the song. Shared by the
+/// Esc key and the automatic background pause.
+fn pause_game(game: &mut Gameplay, audio: &AudioEngine) {
+  game.paused = true;
+  game.resuming = false;
+  game.resume_countdown = 0.0;
+  game.held_keys.clear();
+  game.fit_refs.clear();
+  game.recent_presses.clear();
+  for lane in &mut game.lanes {
+    lane.pressed = false;
+  }
+  audio.pause();
+}
+
 /// Keeps the clock and the main song paused whenever the pause screen or the
 /// pause-opened settings panel is visible, even if another system accidentally
 /// cleared the flag.
@@ -280,6 +300,30 @@ pub fn enforce_pause(settings: Res<SettingsPanel>, mut game: ResMut<Gameplay>, a
     game.resume_countdown = 0.0;
     audio.pause();
   }
+}
+
+/// Pauses a running song when the window goes to the background. This is
+/// controlled by the separate "后台暂停" option: rendering is suspended in the
+/// background either way, but with the option off the clock and audio keep
+/// advancing so the run is not interrupted.
+pub fn pause_in_background(background: Res<BackgroundState>, data: Res<AppData>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>) {
+  if !background.inactive || !data.params.background_pause || game.preview || game.finished || game.paused {
+    return;
+  }
+  pause_game(&mut game, &audio);
+}
+
+/// Re-enters the gameplay state to replay the same chart after a judgement
+/// below the configured restart threshold. Recording a result is skipped on
+/// purpose: the interrupted run never reached the end.
+pub fn restart_failed_run(mut game: ResMut<Gameplay>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {
+  if !game.restart_pending {
+    return;
+  }
+  game.restart_pending = false;
+  game.finished = true;
+  audio.stop();
+  next.set(Screen::Game);
 }
 
 /// Advances the resume countdown, refreshing key state once it finishes.
@@ -389,6 +433,8 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
     preview: preview.open && !preview.from_pause,
     autoplay: params.autoplay || (preview.open && !preview.from_pause),
     hit_sound: params.hit_sound,
+    restart_threshold: params.restart_threshold,
+    restart_pending: false,
     hit_volume: (params.playback_volume() * 0.45).clamp(0.0, 1.0),
     output_volume,
     title: media.info.title.clone(),
@@ -507,11 +553,14 @@ fn text_hud<M: Component>(commands: &mut Commands, font: &UiFont, marker: M, con
   entity.insert(TextBackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.0)));
 }
 
-pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppData>, mut audio: NonSendMut<AudioEngine>) {
+pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppData>, mut audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
   if game.paused || game.resuming || game.finished {
     return;
   }
-  let dt = time.delta_secs().min(0.05);
+  // The background tick is 10 Hz; allow the clock to absorb a whole background
+  // frame so chart progression stays tied to wall time even without audio.
+  let max_step = if background.inactive { 0.2 } else { 0.05 };
+  let dt = time.delta_secs().min(max_step);
   if !game.started {
     game.time += dt;
     if game.time >= 0.0 {
@@ -583,14 +632,7 @@ pub fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Gameplay>, 
       begin_resume(&mut game, &audio);
       return;
     }
-    game.paused = true;
-    game.held_keys.clear();
-    game.fit_refs.clear();
-    game.recent_presses.clear();
-    for lane in &mut game.lanes {
-      lane.pressed = false;
-    }
-    audio.pause();
+    pause_game(&mut game, &audio);
     return;
   }
   if game.paused || game.resuming || game.finished {
@@ -717,7 +759,12 @@ fn start_note(game: &mut Gameplay, index: usize, quality: Judgement, key: Option
   game.stats.add_offset((game.time - note.time) / game.rate - game.hit_offset);
   match note.kind {
   Hit => award_note(game, index, quality),
-  Hold => game.notes[index].state = NoteState::Hold { quality, auto: false, key },
+  Hold => {
+    game.notes[index].state = NoteState::Hold { quality, auto: false, key };
+    // A hold's starting judgement already counts: restart now instead of
+    // waiting for the tail to be released.
+    check_restart_threshold(game, quality);
+  }
   Pass => {}
   }
 }
@@ -908,6 +955,7 @@ fn break_hold(game: &mut Gameplay, index: usize) {
   game.notes[index].state = NoteState::Broken { started: game.time };
   game.popup = Some(Popup { text: "错过", color: Judgement::Miss.color(), timer: 0.55, judgement: true });
   game.effects.push((lane, Judgement::Miss.color()));
+  check_restart_threshold(game, Judgement::Miss);
 }
 
 /// Removes broken hold visuals after their dim-down fade completes.
@@ -929,6 +977,7 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   game.popup = Some(Popup { text: Judgement::Perfect.label(), color: Judgement::Perfect.color(), timer: 0.55, judgement: true });
   game.effects.push((game.notes[index].note.lane, Judgement::Perfect.color()));
   game.sounds_pending += 1;
+  check_restart_threshold(game, Judgement::Perfect);
 }
 
 fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement) {
@@ -943,11 +992,16 @@ fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement) {
   if judgement != Judgement::Miss {
     game.sounds_pending += 1;
   }
+  check_restart_threshold(game, judgement);
 }
 
 /// Plays queued hit clicks, capped so a dense chord cannot stack dozens of
 /// players in a single frame.
-pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine>) {
+pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
+  if background.inactive {
+    game.sounds_pending = 0;
+    return;
+  }
   let count = game.sounds_pending.min(4);
   game.sounds_pending = game.sounds_pending.saturating_sub(count);
   if count == 0 || !game.hit_sound {
@@ -955,6 +1009,18 @@ pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine
   }
   for _ in 0..count {
     audio.play_hit(game.hit_volume);
+  }
+}
+
+/// Requests a restart when the freshly recorded judgement falls below the
+/// configured threshold. Autoplay and the appearance preview never restart.
+fn check_restart_threshold(game: &mut Gameplay, judgement: Judgement) {
+  if game.restart_pending || game.finished || game.paused || game.resuming || !game.started || game.autoplay || game.preview {
+    return;
+  }
+  if game.restart_threshold.failed(judgement.points()) {
+    game.restart_pending = true;
+    game.finished = true;
   }
 }
 
@@ -967,6 +1033,7 @@ fn miss_note(game: &mut Gameplay, index: usize) {
   game.notes[index].state = NoteState::Done;
   game.popup = Some(Popup { text: "错过", color: Judgement::Miss.color(), timer: 0.55, judgement: true });
   game.effects.push((lane, Judgement::Miss.color()));
+  check_restart_threshold(game, Judgement::Miss);
 }
 
 fn judge_window(dt: f32, windows: &Windows) -> Judgement {
@@ -981,7 +1048,14 @@ fn judge_window(dt: f32, windows: &Windows) -> Judgement {
   }
 }
 
-pub fn spawn_effects(mut commands: Commands, mut game: ResMut<Gameplay>, textures: Res<Textures>) {
+pub fn spawn_effects(mut commands: Commands, mut game: ResMut<Gameplay>, textures: Res<Textures>, background: Res<BackgroundState>) {
+  // Nothing is visible in the background, so drop queued feedback instead of
+  // spawning sprites that would otherwise burst onto the screen on return.
+  if background.inactive {
+    game.effects.clear();
+    game.popup = None;
+    return;
+  }
   let style = game.appearance.effect_style;
   let lane_count = game.lanes.len();
   let lane_x: Vec<f32> = game.lanes.iter().map(|lane| lane.x).collect();
@@ -1160,7 +1234,12 @@ fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
   }
 }
 
-pub fn update_video(mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>) {
+pub fn update_video(background: Res<BackgroundState>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>) {
+  // No frame is presented in the background; skip decoding/uploading video
+  // textures as well and let the next presented frame catch up to the clock.
+  if background.inactive {
+    return;
+  }
   let area = projections
     .iter()
     .find_map(|projection| match projection {
@@ -1200,6 +1279,7 @@ pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut au
   let best_score = data.song.best().map(|record| record.score);
   let result = RunResult { title: game.title.clone(), difficulty: game.difficulty, score: game.stats.score, perfect: game.stats.perfect, good: game.stats.good, normal: game.stats.normal, miss: game.stats.miss, max_combo: game.stats.max_combo, notes, accuracy: game.stats.accuracy(), full_combo: game.stats.miss == 0, rate: game.rate, average_offset_ms: game.stats.average_offset_ms(), best_score };
   data.result = Some(result.clone());
+  data.result_loop_remaining = if data.params.loop_song { RESULT_LOOP_DELAY } else { 0.0 };
   data.record_result(&result);
   game.finished = true;
   audio.stop();
@@ -1229,6 +1309,7 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
   let lane_count = game.lanes.len();
   game.key_mode = data.params.key_mode;
   game.hit_sound = data.params.hit_sound;
+  game.restart_threshold = data.params.restart_threshold;
   game.autoplay = data.params.autoplay || game.preview;
   game.hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
   game.hit_offset = data.params.hit_offset();

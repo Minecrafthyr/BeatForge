@@ -278,6 +278,19 @@ impl AppData {
     }
   }
 
+  /// Remembers successfully opened media in the past-charts list. Built-in /
+  /// synthetic tracks have no reopenable file and are intentionally skipped.
+  pub fn note_recent(&mut self, path: &Path, hash: u64, title: &str) {
+    if !path.is_file() {
+      return;
+    }
+    let opened_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs());
+    let notice = crate::config::record_recent(&mut self.recent, path.to_string_lossy().into_owned(), hash, title.to_owned(), opened_at);
+    if let Some(notice) = notice {
+      self.recent_notice = Some(notice);
+    }
+  }
+
   /// Saves the current configuration as a named preset. When `overwrite` is
   /// set the currently selected preset is replaced instead of appending.
   pub fn save_chart_setting(&mut self, name: &str, overwrite: bool) -> bool {
