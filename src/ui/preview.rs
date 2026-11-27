@@ -11,7 +11,7 @@
 //! first note; it never touches the saved settings or play history.
 
 use super::*;
-use crate::app::{HitEffect, LaneColorSet, LaneStyle, PreviewSection};
+use crate::app::{BackgroundFit, HitEffect, LaneColorSet, LaneStyle, PreviewSection, VideoResolution};
 use crate::chart::NoteKind;
 use crate::game::Gameplay;
 use crate::{background, input};
@@ -79,7 +79,7 @@ fn close_preview(data: &mut AppData, panel: &mut PreviewPanel) {
   }
 }
 
-pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, audio: NonSend<AudioEngine>, mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>) {
+pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, screen_info: Res<ScreenInfo>, audio: NonSend<AudioEngine>, mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>) {
   if !panel.open {
     return;
   }
@@ -90,25 +90,24 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
 
   let mut escape_consumed = false;
   let mut bound_this_frame = false;
-  if let Some(lane) = panel.listening {
-    let pressed: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
-    if let Some(&key) = pressed.first() {
-      if key == KeyCode::Escape {
-        panel.listening = None;
-        escape_consumed = true;
-        consume_key_events(ctx);
-      } else if input::key_name(key).is_some() {
-        data.appearance.set_lane_key(lane, key);
-        data.mark_manual(Field::LaneKeys);
-        panel.listening = None;
-        bound_this_frame = true;
-        consume_key_events(ctx);
-      }
+  if let Some(lane) = panel.listening
+    && let Some(key) = keys.get_just_pressed().copied().next()
+  {
+    if key == KeyCode::Escape {
+      panel.listening = None;
+      escape_consumed = true;
+      consume_key_events(ctx);
+    } else if input::key_name(key).is_some() {
+      data.appearance.set_lane_key(lane, key);
+      data.mark_manual(Field::LaneKeys);
+      panel.listening = None;
+      bound_this_frame = true;
+      consume_key_events(ctx);
     }
   }
 
   // Turn lane keys into real gameplay hit feedback and keep the receptors lit.
-  let mut tests = Vec::new();
+  let mut tests = Vec::with_capacity(9);
   if let Some(game) = game.as_deref_mut() {
     let lanes = game.preview_lane_count();
     if !typing && panel.listening.is_none() {
@@ -184,7 +183,7 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| match panel.section {
         PreviewSection::Interface => interface_tab(ui, &mut data),
-        PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message),
+        PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message, screen_info.max_edge),
         PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
         PreviewSection::Notes => notes_tab(ui, &mut data),
         PreviewSection::Display => display_tab(ui, &mut data),
@@ -268,7 +267,7 @@ fn interface_tab(ui: &mut egui::Ui, data: &mut AppData) {
   hint(ui, "面板与文字对比度会立即作用于本页、菜单、详细设置与游玩 HUD。");
 }
 
-fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, message: Option<&str>) {
+fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, message: Option<&str>, screen_edge: u32) {
   heading(ui, "背景");
   ui.horizontal(|ui| {
     if source_chip(ui, data, Field::BackgroundPath) {
@@ -295,7 +294,31 @@ fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, me
   if let Some(message) = message {
     ui.label(egui::RichText::new(message).size(11.5).color(DANGER));
   }
-  hint(ui, "支持图片、GIF 动图与视频；视频背景会自动循环。输入框失去焦点后立即生效。");
+  hint(ui, "支持任意分辨率的图片、GIF 动图与视频；会按原始比例适配并自动循环。输入框失去焦点后立即生效。");
+  ui.add_space(4.0);
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::BackgroundFit);
+    label_tip(ui, "画面适配", &TIP_BACKGROUND_FIT);
+    for (fit, label) in BackgroundFit::OPTIONS {
+      let response = ui.selectable_value(&mut data.appearance.background_fit, fit, label);
+      explain(&response, &TIP_BACKGROUND_FIT);
+      manual_on_change(data, Field::BackgroundFit, &response);
+    }
+  });
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::VideoResolution);
+    label_tip(ui, "最大解码分辨率", &TIP_VIDEO_RESOLUTION);
+  });
+  ui.horizontal_wrapped(|ui| {
+    for (resolution, label) in VideoResolution::OPTIONS {
+      let response = ui.selectable_value(&mut data.appearance.video_resolution, resolution, label);
+      explain(&response, &TIP_VIDEO_RESOLUTION);
+      manual_on_change(data, Field::VideoResolution, &response);
+    }
+  });
+  if data.appearance.video_resolution == VideoResolution::Screen {
+    hint(ui, &format!("当前屏幕最长边 {screen_edge} px；视频超过此尺寸时等比缩小。"));
+  }
   ui.add_space(4.0);
   ui.horizontal(|ui| {
     source_chip(ui, data, Field::BackdropAlpha);
@@ -337,7 +360,7 @@ fn lanes_tab(ui: &mut egui::Ui, data: &mut AppData, panel: &mut PreviewPanel) {
   for lane in 0..lanes {
     ui.horizontal(|ui| {
       ui.label(egui::RichText::new(format!("列 {}", lane + 1)).size(12.0).color(MUTED));
-      let label = if panel.listening == Some(lane) { "按键…".to_owned() } else { data.appearance.lane_key_label(lane, lanes).to_owned() };
+      let label = if panel.listening == Some(lane) { "按键…" } else { data.appearance.lane_key_label(lane, lanes) };
       let response = ui.add(egui::Button::new(label).min_size(egui::vec2(74.0, 20.0)));
       explain(&response, &TIP_LANE_KEY);
       if response.clicked() {
@@ -520,7 +543,11 @@ fn lane_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: ColorKind) {
 fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind, label: &str) {
   let lanes = data.params.total_lanes().clamp(1, 8);
   let field = kind_field(kind);
-  let fallbacks: Vec<[f32; 3]> = (0..lanes).map(|lane| data.appearance.note_color(lane, lanes)).collect();
+  // The lane cap is eight, so the fallback palette fits on the stack.
+  let mut fallbacks = [[0.0f32; 3]; 8];
+  for (lane, fallback) in fallbacks.iter_mut().take(lanes).enumerate() {
+    *fallback = data.appearance.note_color(lane, lanes);
+  }
   let mut changed = false;
   ui.horizontal(|ui| {
     source_chip(ui, data, field);
@@ -552,7 +579,7 @@ fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind,
   let solid = data.appearance.note_kind_colors(kind).solid.is_some();
   ui.add_enabled_ui(!solid, |ui| {
     ui.horizontal_wrapped(|ui| {
-      for (lane, fallback) in fallbacks.iter().enumerate() {
+      for (lane, fallback) in fallbacks.iter().take(lanes).enumerate() {
         let color = data.appearance.note_kind_colors(kind).resolve(lane, *fallback);
         let mut rgb = color_bytes(color);
         let response = ui.color_edit_button_srgb(&mut rgb);

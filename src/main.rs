@@ -39,12 +39,16 @@ fn main() {
     .init_resource::<app::SettingsPanel>()
     .init_resource::<app::PreviewPanel>()
     .init_resource::<app::BackgroundState>()
+    .init_resource::<app::ScreenInfo>()
     .init_state::<Screen>()
     .insert_non_send(AudioEngine::new())
     .insert_non_send(VideoState::default())
     .insert_non_send(background::CustomBackground::default())
     .add_systems(Startup, (textures::setup_assets, setup_camera, background::spawn_background).chain())
-    .add_systems(PreUpdate, (app::update_fps, app::update_background_state))
+    // Runs in `First` so every later schedule already sees this frame's focus
+    // and occlusion state, including the one that decides whether to present.
+    .add_systems(First, app::update_background_state)
+    .add_systems(PreUpdate, (app::update_fps, app::update_screen_info))
     .add_systems(Update, (app::poll_load, app::poll_picker, app::handle_drops, app::persist_settings.run_if(app::settings_need_sync), app::sync_background_update_mode, apply_window_settings))
     // Ordered after the gameplay input/clock systems so the wallpaper frame
     // clock sees this frame's pause state and freezes behind the pause screen

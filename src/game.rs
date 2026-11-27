@@ -1,6 +1,7 @@
 //! Gameplay: arena, note rendering, input and judging.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use KeyMode::{Fit, Free, Loose, Strict};
 use bevy::app::AppExit;
@@ -10,7 +11,7 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::sprite::Anchor;
 use bevy::text::{Justify, LineBreak, TextBackgroundColor, TextLayout};
 
-use crate::app::{AppData, Appearance, BackgroundState, FpsCounter, HitEffect, LaneStyle, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, SettingsPanel, StartOptions, TextContrast};
+use crate::app::{AppData, Appearance, BackgroundState, FpsCounter, HitEffect, LaneStyle, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions, TextContrast};
 use crate::audio::AudioEngine;
 use crate::chart::NoteKind::{Hit, Hold, Pass};
 use crate::chart::{Chart, Note};
@@ -142,7 +143,7 @@ impl Stats {
 
   /// Mean signed residual press error in milliseconds; `None` when no timed
   /// press was made.
-  pub fn average_offset_ms(&self) -> Option<f32> { (self.offset_count > 0).then(|| self.offset_sum / self.offset_count as f32 * 1000.0) }
+  pub fn average_offset_ms(&self) -> Option<f32> { (self.offset_count > 0).then_some(self.offset_sum / self.offset_count as f32 * 1000.0) }
 
   pub fn accuracy(&self) -> f32 { if self.judged == 0 { 1.0 } else { self.earned as f32 / (self.judged as f32 * 1000.0) } }
 }
@@ -305,9 +306,11 @@ pub fn enforce_pause(settings: Res<SettingsPanel>, mut game: ResMut<Gameplay>, a
 /// Pauses a running song when the window goes to the background. This is
 /// controlled by the separate "后台暂停" option: rendering is suspended in the
 /// background either way, but with the option off the clock and audio keep
-/// advancing so the run is not interrupted.
+/// advancing so the run is not interrupted. The pause is decided on the
+/// focus-return frame as well: that frame is not presented, and a song paused
+/// there must already be paused on every frame the player sees.
 pub fn pause_in_background(background: Res<BackgroundState>, data: Res<AppData>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>) {
-  if !background.inactive || !data.params.background_pause || game.preview || game.finished || game.paused {
+  if (!background.inactive && !background.catching_up()) || !data.params.background_pause || game.preview || game.finished || game.paused {
     return;
   }
   pause_game(&mut game, &audio);
@@ -401,7 +404,7 @@ pub struct HudFps;
 #[derive(Component)]
 pub struct HudShadow(Entity);
 
-pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<PreviewPanel>, textures: Res<Textures>, font: Res<UiFont>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {
+pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, font: Res<UiFont>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {
   let (Some(media), Some(chart)) = (data.media.as_ref(), data.chart.as_ref()) else {
     next.set(Screen::Menu);
     return;
@@ -460,7 +463,8 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
   spawn_notes(&mut commands, &textures, chart, &data.appearance, params.effective_note_speed(), params.note_size_scale());
   spawn_hud(&mut commands, &font);
   if media.info.has_video && !params.disable_video {
-    video.start(&mut commands, &mut images, &media.info.path);
+    let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
+    video.start(&mut commands, &mut images, &media.info.path, media.info.width, media.info.height, max_edge);
   }
   audio.prepare_rate(&media.stereo, params.playback_rate());
 }
@@ -1098,7 +1102,7 @@ pub fn spawn_effects(mut commands: Commands, mut game: ResMut<Gameplay>, texture
   }
   let style = game.appearance.effect_style;
   let lane_count = game.lanes.len();
-  let lane_x: Vec<f32> = game.lanes.iter().map(|lane| lane.x).collect();
+  let lane_x: [f32; 8] = std::array::from_fn(|lane| game.lanes.get(lane).map_or(0.0, |lane| lane.x));
   for (lane, color) in game.effects.drain(..) {
     if lane >= lane_count || style == HitEffect::Off {
       continue;
@@ -1210,7 +1214,7 @@ pub fn update_notes(mut commands: Commands, game: Res<Gameplay>, mut notes: Quer
   }
 }
 
-pub fn update_hud(time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>, mut hud: Query<(Entity, &mut Text2d, &mut TextColor, Option<&HudScore>, Option<&HudAccuracy>, Option<&HudCombo>, Option<&HudCountdown>, Option<&HudProgress>, Option<&HudFps>, Option<&LaneKeyLabel>, Option<&mut TextBackgroundColor>), Without<HudShadow>>, mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>) {
+pub fn update_hud(time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>, mut hud: Query<(Entity, &mut Text2d, &mut TextColor, Option<&HudScore>, Option<&HudAccuracy>, Option<&HudCombo>, Option<&HudCountdown>, Option<&HudProgress>, Option<&HudFps>, Option<&LaneKeyLabel>, Option<&mut TextBackgroundColor>), Without<HudShadow>>, mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>, mut parents: Local<HashMap<Entity, f32>>, mut value: Local<String>) {
   if let Some(popup) = &mut game.popup {
     popup.timer -= time.delta_secs();
     if popup.timer <= 0.0 {
@@ -1218,53 +1222,60 @@ pub fn update_hud(time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCount
     }
   }
   let intro = game.intro_alpha();
-  let mut parents: HashMap<Entity, (String, f32)> = HashMap::new();
+  parents.clear();
+  // One scratch string is reused for every HUD field; `Text2d` keeps its own
+  // allocation and is only rewritten when the formatted value changes.
   for (entity, mut text, mut color, score, accuracy, combo, countdown, progress, fps_marker, key, background) in &mut hud {
+    value.clear();
     if score.is_some() {
-      set_hud_text(&mut text, format!("SCORE {:07}", game.stats.score));
+      let _ = write!(value, "SCORE {:07}", game.stats.score);
     } else if accuracy.is_some() {
-      set_hud_text(&mut text, format!("{:.2}%", game.stats.accuracy() * 100.0));
+      let _ = write!(value, "{:.2}%", game.stats.accuracy() * 100.0);
     } else if combo.is_some() {
-      set_hud_text(&mut text, if game.stats.combo >= 1 { game.stats.combo.to_string() } else { String::new() });
+      if game.stats.combo >= 1 {
+        let _ = write!(value, "{}", game.stats.combo);
+      }
     } else if countdown.is_some() {
-      let value = if game.resuming {
-        format!("{}", game.resume_countdown.max(0.0).ceil() as i32)
+      if game.resuming {
+        let _ = write!(value, "{}", game.resume_countdown.max(0.0).ceil() as i32);
       } else if game.time < 0.0 {
-        format!("{}", (-game.time).ceil() as i32)
+        let _ = write!(value, "{}", (-game.time).ceil() as i32);
       } else if game.time < 0.55 {
-        "GO".into()
-      } else {
-        String::new()
-      };
-      set_hud_text(&mut text, value);
+        value.push_str("GO");
+      }
     } else if progress.is_some() {
-      set_hud_text(&mut text, format!("{:0.1}s / {:0.1}s   ×{:.2}", game.time.max(0.0), game.duration, game.rate));
+      let _ = write!(value, "{:0.1}s / {:0.1}s   ×{:.2}", game.time.max(0.0), game.duration, game.rate);
     } else if fps_marker.is_some() {
-      set_hud_text(&mut text, format!("{:.0} FPS", fps.smoothed));
+      let _ = write!(value, "{:.0} FPS", fps.smoothed);
       set_hud_alpha(&mut color, if game.appearance.show_fps { 0.65 } else { 0.0 });
     } else if key.is_some() {
       set_hud_alpha(&mut color, if game.appearance.show_key_labels { 0.65 * intro } else { 0.0 });
     }
+    set_hud_text(&mut text, &value);
     let alpha = color.0.alpha();
     if let Some(mut background) = background {
       let background_alpha = if game.appearance.text_contrast == TextContrast::Background { game.appearance.text_background_alpha * alpha } else { 0.0 };
       background.0 = background.0.with_alpha(background_alpha);
     }
-    parents.insert(entity, (text.0.clone(), alpha));
+    parents.insert(entity, alpha);
   }
   for (shadow, mut text, mut color) in &mut shadows {
-    let Some((value, alpha)) = parents.get(&shadow.0) else { continue };
-    if text.0 != *value {
-      text.0.clone_from(value);
+    let Some(&alpha) = parents.get(&shadow.0) else { continue };
+    // The shadow is a child of its HUD label, so the parent's (already
+    // formatted) text can be read back instead of cloning it above.
+    let Ok(parent) = hud.get(shadow.0) else { continue };
+    if text.0 != parent.1.0 {
+      text.0.clone_from(&parent.1.0);
     }
     let shadow_alpha = if game.appearance.text_contrast == TextContrast::Shadow { HUD_SHADOW_ALPHA * alpha } else { 0.0 };
     color.0 = Color::srgba(0.0, 0.0, 0.0, shadow_alpha);
   }
 }
 
-fn set_hud_text(text: &mut Text2d, value: String) {
+fn set_hud_text(text: &mut Text2d, value: &str) {
   if text.0 != value {
-    text.0 = value;
+    text.0.clear();
+    text.0.push_str(value);
   }
 }
 
@@ -1274,16 +1285,18 @@ fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
   }
 }
 
-pub fn update_video(background: Res<BackgroundState>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>) {
+pub fn update_video(background: Res<BackgroundState>, screen: Res<ScreenInfo>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>, mut commands: Commands) {
   // The video follows the song clock, which is frozen on the pause screen, the
   // pause-opened settings/preview pages, the post-pause countdown and the
   // results screen. `game.time` alone is negative during the intro countdown
   // and simply stops changing while paused, so the frame target would stay at
   // frame 0 and the video would appear to keep playing from the start; only a
-  // running clock may pull or present frames. This also covers the
-  // background-pause option, where the window is hidden and decoding is
-  // suspended entirely.
-  if background.inactive {
+  // running clock may pull or present frames. A backgrounded window also
+  // freezes the picture, but the focus-return frame still runs this system
+  // because the pause it may have triggered is neither the player's nor the
+  // pause screen's: without it a song that runs on in the background keeps
+  // presenting stale frames until another system asks for one.
+  if !background.inactive && !background.catching_up() {
     return;
   }
   let (song_time, playing) = (game.time, clock_running(&game));
@@ -1295,7 +1308,8 @@ pub fn update_video(background: Res<BackgroundState>, mut video: NonSendMut<Vide
     })
     .filter(|size| size.x > 1.0 && size.y > 1.0)
     .unwrap_or(Vec2::new(1280.0, 800.0));
-  video.update(&mut images, &mut sprites, area, song_time, playing);
+  let max_edge = game.appearance.video_resolution.max_edge(screen.max_edge);
+  video.update(&mut commands, &mut images, &mut sprites, area, game.appearance.background_fit, max_edge, song_time, playing, background.catching_up());
 }
 
 pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {

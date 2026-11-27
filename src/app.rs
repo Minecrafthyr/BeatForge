@@ -1,18 +1,20 @@
 //! Shared application state: screen flow, media loading, file picker and results.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy::window::{FileDragAndDrop, PrimaryWindow, WindowOccluded};
+use bevy::window::{FileDragAndDrop, Monitor, OnMonitor, PrimaryWindow, WindowOccluded};
 use bevy::winit::{UpdateMode, WinitSettings};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::chart;
-use crate::config::{Params, RecentSong, Settings};
+use crate::config::{Params, RecentSong};
 use crate::demo::demo_media;
 use crate::loader::{LoadedMedia, load};
 use crate::song::SongData;
@@ -121,6 +123,64 @@ impl LaneStyle {
   pub const OPTIONS: [(Self, &'static str); 2] = [(Self::Bar, "柱形"), (Self::Line, "线形")];
 }
 
+/// How background media fits the window. `Cover` fills the window and crops
+/// the overflow; `Contain` keeps the whole picture visible inside black bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BackgroundFit {
+  #[default]
+  Cover,
+  Contain,
+}
+
+impl BackgroundFit {
+  pub const OPTIONS: [(Self, &'static str); 2] = [(Self::Cover, "铺满"), (Self::Contain, "完整显示")];
+}
+
+/// Upper bound for decoded background/video frames, measured on the longest
+/// edge. `Screen` follows the monitor hosting the window, so the default never
+/// decodes more pixels than the player can actually see.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoResolution {
+  #[default]
+  Screen,
+  Hd720,
+  Hd1080,
+  Qhd1440,
+  Uhd2160,
+  /// Decode at the source resolution even when it exceeds the monitor.
+  Source,
+}
+
+impl VideoResolution {
+  pub const OPTIONS: [(Self, &'static str); 6] = [(Self::Screen, "屏幕大小"), (Self::Hd720, "720p"), (Self::Hd1080, "1080p"), (Self::Qhd1440, "1440p"), (Self::Uhd2160, "2160p"), (Self::Source, "原始")];
+
+  /// Longest decoded edge, or `None` for the unconstrained source size.
+  pub fn max_edge(self, screen_edge: u32) -> Option<u32> {
+    match self {
+    Self::Screen => Some(screen_edge.max(2)),
+    Self::Hd720 => Some(1280),
+    Self::Hd1080 => Some(1920),
+    Self::Qhd1440 => Some(2560),
+    Self::Uhd2160 => Some(3840),
+    Self::Source => None,
+    }
+  }
+}
+
+/// Physical size of the display currently hosting the main window. Updated
+/// every frame so the "屏幕大小" decode option follows monitor changes.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ScreenInfo {
+  /// Longest physical edge of the monitor, in pixels.
+  pub max_edge: u32,
+}
+
+impl Default for ScreenInfo {
+  fn default() -> Self { Self { max_edge: 1920 } }
+}
+
+pub fn update_screen_info(windows: Query<&OnMonitor, With<PrimaryWindow>>, monitors: Query<&Monitor>, mut info: ResMut<ScreenInfo>) { info.max_edge = windows.single().ok().and_then(|on_monitor| monitors.get(on_monitor.0).ok()).map(|monitor| monitor.physical_width.max(monitor.physical_height)).filter(|edge| *edge > 1).unwrap_or(1920); }
+
 /// One independently configurable lane color category (background, note or key
 /// hint). A solid color wins over per-lane overrides, which in turn use the
 /// generated cyan-to-violet gradient.
@@ -208,6 +268,10 @@ pub struct Appearance {
   /// Background image / GIF / video path. Defaults to the bundled image; an
   /// empty string means no background (fully transparent).
   pub background_path: String,
+  /// Fill the window (cover) or show the whole frame with black bars (contain).
+  pub background_fit: BackgroundFit,
+  /// Longest decoded edge for background images, GIFs and videos.
+  pub video_resolution: VideoResolution,
   /// Lane background shape.
   pub lane_style: LaneStyle,
   /// Per-lane background colors. Accepts the old `Vec<Option<[f32; 3]>>` form.
@@ -254,6 +318,8 @@ impl Default for Appearance {
       show_fps: false,
       fps_limit: FpsLimit::Vsync,
       background_path: crate::background::DEFAULT_BACKGROUND_PATH.to_owned(),
+      background_fit: BackgroundFit::Cover,
+      video_resolution: VideoResolution::Screen,
       lane_style: LaneStyle::Bar,
       lane_colors: LaneColorSet::default(),
       note_colors: LaneColorSet::default(),
@@ -339,7 +405,19 @@ impl Appearance {
 
   pub fn lane_key_label(&self, lane: usize, lane_count: usize) -> &'static str { crate::input::key_label(self.lane_key(lane, lane_count)) }
 
-  pub fn lane_labels(&self, lane_count: usize) -> Vec<&'static str> { (0..lane_count).map(|lane| self.lane_key_label(lane, lane_count)).collect() }
+  /// Lane key hints in left-to-right order, as a lazy iterator over the
+  /// default / user-bound layout.
+  pub fn lane_labels(&self, lane_count: usize) -> impl Iterator<Item = &'static str> + '_ { (0..lane_count).map(move |lane| self.lane_key_label(lane, lane_count)) }
+
+  /// Appends [`Appearance::lane_labels`], separated by `separator`, to `out`.
+  pub fn write_lane_labels(&self, lane_count: usize, separator: &str, out: &mut String) {
+    for (index, label) in self.lane_labels(lane_count).enumerate() {
+      if index > 0 {
+        out.push_str(separator);
+      }
+      out.push_str(label);
+    }
+  }
 
   pub fn set_lane_key(&mut self, lane: usize, key: KeyCode) {
     if let Some(name) = crate::input::key_name(key) {
@@ -453,10 +531,18 @@ pub struct BackgroundState {
   /// Last occlusion flag reported by the window backend. Minimized or fully
   /// covered windows are treated as background even when they still own focus.
   occluded: bool,
+  /// Set for the first frame after the window becomes active again. The camera
+  /// stays off for that frame, which gives the systems that were frozen while
+  /// suspended one update to rebuild the scene; the camera is switched on for
+  /// the next frame, so the first frame the user sees is already complete.
+  resumed: bool,
 }
 
 impl BackgroundState {
   pub fn is_background(&self) -> bool { self.inactive }
+
+  /// True on the first frame after the window returned from the background.
+  pub fn catching_up(&self) -> bool { self.resumed }
 }
 
 /// Tracks window focus / occlusion and toggles the gameplay camera. Without an
@@ -465,6 +551,13 @@ impl BackgroundState {
 /// Bevy app.
 pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWindow>>, mut occluded_events: MessageReader<WindowOccluded>, mut state: ResMut<BackgroundState>, mut cameras: Query<&mut Camera, With<Camera2d>>) {
   let Ok((entity, window)) = windows.single() else { return };
+  let was_inactive = state.inactive;
+  // The marker only covers one frame: clear the previous return before looking
+  // at this frame's focus state. Doing it here (in `First`, before any UI or
+  // gameplay system) means the catch-up systems still see it later this frame,
+  // while the next frame starts from a clean slate.
+  let was_catching_up = state.catching_up();
+  state.resumed = false;
   for event in occluded_events.read() {
     if event.window == entity {
       state.occluded = event.occluded;
@@ -474,12 +567,24 @@ pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWin
   // occlusion; X11 and some desktop WMs additionally report WindowOccluded,
   // which also covers windows that are covered but still own focus.
   let inactive = !window.focused || state.occluded;
-  if state.inactive == inactive {
+  if was_inactive == inactive {
+    // The camera is re-enabled one frame after focus returns. The focus-return
+    // frame is not presented: keeping the camera off until the following frame
+    // means the window keeps its last suspended picture for one more refresh
+    // instead of flashing a half-rebuilt UI, while every visible system has
+    // already refreshed its state for the frame that comes next.
+    if !inactive && was_catching_up {
+      for mut camera in &mut cameras {
+        camera.is_active = true;
+      }
+    }
     return;
   }
   state.inactive = inactive;
+  state.resumed = !inactive;
+  let render = !inactive && !state.resumed;
   for mut camera in &mut cameras {
-    camera.is_active = !inactive;
+    camera.is_active = render;
   }
 }
 
@@ -558,11 +663,10 @@ pub struct AppData {
 
 impl AppData {
   pub fn new(options: &StartOptions) -> Self {
-    let settings = crate::config::load_settings().unwrap_or_default();
-    let layers = Layers::new(&settings.params, &settings.appearance);
-    let origins = layers.infer_origins(&settings.params, &settings.appearance);
-    let recent = settings.recent.clone();
-    let mut data = Self { params: settings.params, appearance: settings.appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
+    let crate::config::Settings { params, appearance, recent, .. } = crate::config::load_settings().unwrap_or_default();
+    let layers = Layers::new(&params, &appearance);
+    let origins = layers.infer_origins(&params, &appearance);
+    let mut data = Self { params, appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
     data.background_input = data.appearance.background_path.clone();
     if options.autoplay {
       data.params.autoplay = true;
@@ -598,7 +702,9 @@ impl AppData {
     self.progress = 0.0;
     self.error = None;
     self.recent_notice = None;
-    self.status = format!("正在载入 {}…", path.file_name().map_or_else(|| "媒体".into(), |s| s.to_string_lossy().into_owned()));
+    let name = path.file_name().map_or(Cow::Borrowed("媒体"), |name| name.to_string_lossy());
+    self.status.clear();
+    let _ = write!(self.status, "正在载入 {name}…");
     self.load = Some(spawn_job("media-load", move |send| {
       let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
       load(&path, &mut progress)
@@ -655,13 +761,13 @@ impl AppData {
         match result {
         Ok(media) => {
           self.params.merge_channels = self.params.merge_channels.clamp(1, media.info.audio_channels.min(8));
-          self.status = format!("已载入：{}", media.info.title);
+          self.status.clear();
+          let _ = write!(self.status, "已载入：{}", media.info.title);
           self.error = None;
-          let (hash, title) = (media.hash, media.info.title.clone());
-          let path = media.info.path.clone();
+          let hash = media.hash;
+          self.open_song(hash, &media.info.title);
+          self.note_recent(&media.info.path, hash, &media.info.title);
           self.media = Some(media);
-          self.open_song(hash, &title);
-          self.note_recent(&path, hash, &title);
           self.regenerate();
         }
         Err(error) => {
@@ -825,7 +931,7 @@ pub struct ConfigSync {
 pub fn settings_need_sync(data: Res<AppData>, sync: Res<ConfigSync>) -> bool { data.is_changed() || sync.debounce > 0.0 }
 
 pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
-  let settings = Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone(), recent: data.recent.clone() };
+  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, recent: &data.recent };
   let Ok(encoded) = serde_json::to_string(&settings) else { return };
   if encoded == sync.snapshot {
     sync.debounce = 0.0;
@@ -856,6 +962,8 @@ pub struct FpsCounter {
 /// Run condition for systems that only produce visible output. In the
 /// background the whole scene is frozen (or keeps progressing with rendering
 /// skipped), so rebuilding sprites, HUD text and egui layouts is wasted work.
+/// They still run on the focus-return frame, while the camera is deliberately
+/// kept off, so the next frame that is actually presented is already complete.
 pub fn window_visible(background: Res<BackgroundState>) -> bool { !background.inactive }
 
 /// Whether the app must keep ticking while the window is in the background.
@@ -1005,6 +1113,38 @@ mod tests {
   }
 
   #[test]
+  fn video_resolution_caps_follow_the_screen_and_explicit_limits() {
+    let appearance = Appearance::default();
+    assert_eq!(appearance.background_fit, BackgroundFit::Cover);
+    assert_eq!(appearance.video_resolution, VideoResolution::Screen);
+    assert_eq!(VideoResolution::Screen.max_edge(2560), Some(2560));
+    assert_eq!(VideoResolution::Hd720.max_edge(2560), Some(1280));
+    assert_eq!(VideoResolution::Hd1080.max_edge(2560), Some(1920));
+    assert_eq!(VideoResolution::Qhd1440.max_edge(2560), Some(2560));
+    assert_eq!(VideoResolution::Uhd2160.max_edge(2560), Some(3840));
+    assert_eq!(VideoResolution::Source.max_edge(2560), None);
+  }
+
+  #[test]
+  fn screen_info_follows_the_monitor_hosting_the_window() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<ScreenInfo>();
+    let monitor = world.spawn(Monitor { name: None, physical_width: 2560, physical_height: 1600, physical_position: IVec2::ZERO, refresh_rate_millihertz: None, scale_factor: 1.0, video_modes: Vec::new() }).id();
+    world.spawn((Window::default(), PrimaryWindow, OnMonitor(monitor)));
+    world.run_system_once(update_screen_info).unwrap();
+    assert_eq!(world.resource::<ScreenInfo>().max_edge, 2560);
+
+    // Without a monitor relation the conservative 1080p fallback is used.
+    let mut orphan = World::new();
+    orphan.init_resource::<ScreenInfo>();
+    orphan.spawn((Window::default(), PrimaryWindow));
+    orphan.run_system_once(update_screen_info).unwrap();
+    assert_eq!(orphan.resource::<ScreenInfo>().max_edge, 1920);
+  }
+
+  #[test]
   fn background_state_deactivates_the_camera_on_focus_loss_and_occlusion() {
     use bevy::ecs::message::Messages;
     use bevy::ecs::system::RunSystemOnce;
@@ -1022,6 +1162,7 @@ mod tests {
     world.get_mut::<Window>(window).unwrap().focused = false;
     world.run_system_once(update_background_state).unwrap();
     assert!(world.resource::<BackgroundState>().is_background());
+    assert!(!world.resource::<BackgroundState>().catching_up());
     assert!(!world.get::<Camera>(camera).unwrap().is_active);
 
     world.get_mut::<Window>(window).unwrap().focused = true;
@@ -1033,6 +1174,16 @@ mod tests {
     world.write_message(WindowOccluded { window, occluded: false });
     world.run_system_once(update_background_state).unwrap();
     assert!(!world.resource::<BackgroundState>().is_background());
+    assert!(world.resource::<BackgroundState>().catching_up());
+    // The returning frame is not presented: the camera stays off for it and is
+    // enabled on the next update, once all visible systems have caught up.
+    assert!(!world.get::<Camera>(camera).unwrap().is_active);
+
+    // The catch-up marker is consumed by the following frame even though the
+    // window stays active, so the UI systems run once and then settle down.
+    world.run_system_once(update_background_state).unwrap();
+    assert!(!world.resource::<BackgroundState>().is_background());
+    assert!(!world.resource::<BackgroundState>().catching_up());
     assert!(world.get::<Camera>(camera).unwrap().is_active);
   }
 }

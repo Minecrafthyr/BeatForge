@@ -55,18 +55,54 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
 
   let duration = json["format"]["duration"].as_str().and_then(|s| s.parse::<f32>().ok()).or_else(|| audio["duration"].as_str().and_then(|s| s.parse::<f32>().ok())).unwrap_or(0.0);
   let title = json["format"]["tags"]["title"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "未命名".into()));
+  let (width, height) = video.map(video_display_size).unwrap_or((0, 0));
 
-  Ok(MediaInfo {
-    path: path.to_path_buf(),
-    title,
-    duration,
-    audio_channels: audio["channels"].as_u64().unwrap_or(2).clamp(1, 8) as usize,
-    sample_rate: audio["sample_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(DECODE_RATE),
-    has_video: video.is_some(),
-    width: video.and_then(|v| v["width"].as_u64()).unwrap_or(0) as u32,
-    height: video.and_then(|v| v["height"].as_u64()).unwrap_or(0) as u32,
-    fps: video.and_then(|v| v["avg_frame_rate"].as_str()).map(parse_rate).filter(|f| *f > 0.1).unwrap_or(30.0),
-  })
+  Ok(MediaInfo { path: path.to_path_buf(), title, duration, audio_channels: audio["channels"].as_u64().unwrap_or(2).clamp(1, 8) as usize, sample_rate: audio["sample_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(DECODE_RATE), has_video: video.is_some(), width, height, fps: video.and_then(|v| v["avg_frame_rate"].as_str()).map(parse_rate).filter(|f| *f > 0.1).unwrap_or(30.0) })
+}
+
+/// Dimensions a video presents at, honouring rotation metadata and non-square
+/// pixels. A phone clip stored as 1920x1080 with a 90° display matrix is
+/// reported as 1080x1920 so every consumer can preserve its aspect ratio.
+pub fn video_display_size(stream: &serde_json::Value) -> (u32, u32) {
+  let width = stream["width"].as_u64().unwrap_or(0) as u32;
+  let height = stream["height"].as_u64().unwrap_or(0) as u32;
+  if width == 0 || height == 0 {
+    return (0, 0);
+  }
+  let sar = stream["sample_aspect_ratio"].as_str().map(parse_sample_aspect_ratio).unwrap_or(1.0);
+  let mut width = (width as f32 * sar).round().max(1.0) as u32;
+  let mut height = height.max(1);
+  if rotated_quarter_turn(stream) {
+    std::mem::swap(&mut width, &mut height);
+  }
+  (width, height)
+}
+
+/// Probes the first video stream's displayed dimensions. Still images and
+/// animated GIFs work too, so background sources of any resolution can size
+/// their decoder buffer before the first frame arrives.
+pub fn probe_video_size(path: &Path) -> Option<(u32, u32)> {
+  let output = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation", "-of", "json"]).arg(path).output().ok()?;
+  if !output.status.success() {
+    return None;
+  }
+  let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+  let stream = json["streams"].as_array()?.first()?;
+  let (width, height) = video_display_size(stream);
+  (width > 0 && height > 0).then_some((width, height))
+}
+
+fn parse_sample_aspect_ratio(text: &str) -> f32 {
+  let mut parts = text.split([':', '/']);
+  let numerator = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+  let denominator = parts.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.0);
+  if numerator > 0.0 && denominator > 0.0 { numerator / denominator } else { 1.0 }
+}
+
+fn rotated_quarter_turn(stream: &serde_json::Value) -> bool {
+  let side_data = stream["side_data_list"].as_array().and_then(|list| list.iter().find_map(|data| data["rotation"].as_f64()));
+  let tag = stream["tags"]["rotate"].as_str().and_then(|text| text.parse::<f64>().ok());
+  (side_data.or(tag).unwrap_or(0.0).round() as i64).rem_euclid(180) != 0
 }
 
 fn parse_rate(text: &str) -> f32 {
@@ -86,10 +122,7 @@ pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
   if output.stdout.len() < 4 {
     return Err("解码结果为空".into());
   }
-  let mut samples = Vec::with_capacity(output.stdout.len() / 4);
-  for chunk in output.stdout.chunks_exact(4) {
-    samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-  }
+  let mut samples: Vec<f32> = output.stdout.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
   let usable = samples.len() - samples.len() % channels.max(1);
   samples.truncate(usable);
   Ok(samples)
@@ -150,6 +183,18 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn display_size_accounts_for_rotation_and_non_square_pixels() {
+    let landscape = serde_json::json!({ "width": 1920, "height": 1080, "sample_aspect_ratio": "1:1" });
+    assert_eq!(video_display_size(&landscape), (1920, 1080));
+    let portrait = serde_json::json!({ "width": 1920, "height": 1080, "sample_aspect_ratio": "1:1", "side_data_list": [{ "rotation": 90 }] });
+    assert_eq!(video_display_size(&portrait), (1080, 1920));
+    let anamorphic = serde_json::json!({ "width": 720, "height": 480, "sample_aspect_ratio": "32:27" });
+    assert_eq!(video_display_size(&anamorphic), (853, 480));
+    let missing = serde_json::json!({ "width": 0, "height": 480 });
+    assert_eq!(video_display_size(&missing), (0, 0));
+  }
 
   #[test]
   fn parses_ntsc_rates() {

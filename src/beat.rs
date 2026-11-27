@@ -40,8 +40,9 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
   if variance <= 1e-12 {
     return BeatGrid::default();
   }
-  let mut scores = vec![0.0; max_lag + 2];
-  for lag in min_lag..=max_lag {
+  // Only a handful of lags are needed after the search, so compute the
+  // normalized autocorrelation on demand instead of storing every score.
+  let correlation = |lag: usize| {
     let mut numerator = 0.0;
     let mut tail = 0.0;
     for (a, b) in centered.iter().zip(&centered[lag..]) {
@@ -49,13 +50,14 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
       tail += b * b;
     }
     let denominator = (variance * tail).sqrt();
-    scores[lag] = if denominator > 1e-12 { numerator / denominator } else { 0.0 };
-  }
+    if denominator > 1e-12 { numerator / denominator } else { 0.0 }
+  };
   let mut best_lag = min_lag;
   let mut best_score = f32::NEG_INFINITY;
   for lag in min_lag..=max_lag {
-    if scores[lag] > best_score {
-      best_score = scores[lag];
+    let score = correlation(lag);
+    if score > best_score {
+      best_score = score;
       best_lag = lag;
     }
   }
@@ -64,17 +66,21 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
   }
   // Autocorrelation often peaks at two beats. Prefer the half lag when it has
   // almost the same support, which keeps the grid on the musical beat.
-  while best_lag / 2 >= min_lag && scores[best_lag / 2] >= best_score * 0.82 {
+  while best_lag / 2 >= min_lag {
+    let half_score = correlation(best_lag / 2);
+    if half_score < best_score * 0.82 {
+      break;
+    }
     best_lag /= 2;
-    best_score = scores[best_lag];
+    best_score = half_score;
   }
   let refine = |lag: usize| {
     if lag <= min_lag || lag + 1 > max_lag {
       return lag as f32;
     }
-    let y0 = scores[lag - 1];
-    let y1 = scores[lag];
-    let y2 = scores[lag + 1];
+    let y0 = correlation(lag - 1);
+    let y1 = correlation(lag);
+    let y2 = correlation(lag + 1);
     let denom = y0 - 2.0 * y1 + y2;
     if denom.abs() < 1e-6 { lag as f32 } else { (lag as f32 + 0.5 * (y0 - y2) / denom).clamp(min_lag as f32, max_lag as f32) }
   };

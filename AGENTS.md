@@ -1,0 +1,1 @@
+/home/ws/Projects/Rust/AGENTS.md

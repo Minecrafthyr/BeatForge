@@ -3,6 +3,7 @@
 //! `rodio` is used directly (instead of Bevy audio) because the gameplay clock
 //! and the video pipeline both need the source position, including speed changes.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::num::NonZero;
 use std::process::{Command, Stdio};
@@ -102,10 +103,9 @@ impl AudioEngine {
     let rate = rate.clamp(0.25, 3.0);
     if (rate - 1.0).abs() > 0.002
       && let Some((prepared_rate, buffer)) = self.prepared.take()
+      && (prepared_rate - rate).abs() < 0.002
     {
-      if (prepared_rate - rate).abs() < 0.002 {
-        return self.start_buffer(&buffer, 1.0, rate, rate, volume);
-      }
+      return self.start_buffer(&buffer, 1.0, rate, rate, volume);
     }
     self.start_buffer(stereo, rate, 1.0, rate, volume)
   }
@@ -199,67 +199,66 @@ impl AudioEngine {
 fn stretch_audio(stereo: &[f32], rate: f32) -> Result<Vec<f32>, String> {
   let mut child = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-af"]).arg(atempo_chain(rate)).args(["-f", "f32le", "-ar", "48000", "-ac", "2", "pipe:1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| format!("无法启动 ffmpeg 处理倍速音频：{error}"))?;
   let Some(mut stdin) = child.stdin.take() else { return Err("无法写入 ffmpeg".into()) };
-  let samples = stereo.to_vec();
-  let writer = std::thread::Builder::new()
-    .name("audio-stretch-write".into())
-    .spawn(move || {
-      let mut bytes = Vec::with_capacity(4096 * 4);
-      for chunk in samples.chunks(4096) {
-        bytes.clear();
-        for sample in chunk {
-          bytes.extend_from_slice(&sample.to_le_bytes());
+  // A scoped writer borrows the source samples, avoiding a full copy of the
+  // decoded track; the scope joins the thread before returning.
+  let output = std::thread::scope(|scope| -> Result<_, String> {
+    std::thread::Builder::new()
+      .name("audio-stretch-write".into())
+      .spawn_scoped(scope, move || {
+        let mut bytes = Vec::with_capacity(4096 * 4);
+        for chunk in stereo.chunks(4096) {
+          bytes.clear();
+          for sample in chunk {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+          }
+          if stdin.write_all(&bytes).is_err() {
+            break;
+          }
         }
-        if stdin.write_all(&bytes).is_err() {
-          break;
-        }
-      }
-    })
-    .map_err(|error| format!("无法启动倍速音频写入线程：{error}"))?;
-  let output = child.wait_with_output().map_err(|error| format!("等待倍速音频处理失败：{error}"))?;
-  let _ = writer.join();
+      })
+      .map_err(|error| format!("无法启动倍速音频写入线程：{error}"))?;
+    child.wait_with_output().map_err(|error| format!("等待倍速音频处理失败：{error}"))
+  })?;
   if !output.status.success() {
     return Err(format!("倍速音频处理失败：{}", String::from_utf8_lossy(&output.stderr).trim()));
   }
   if output.stdout.len() < 4 {
     return Err("倍速音频处理结果为空".into());
   }
-  let mut samples = Vec::with_capacity(output.stdout.len() / 4);
-  for chunk in output.stdout.chunks_exact(4) {
-    samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-  }
+  let samples = output.stdout.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
   Ok(samples)
 }
 
 fn atempo_chain(rate: f32) -> String {
   let mut rate = rate.clamp(0.25, 3.0);
-  let mut parts: Vec<String> = Vec::new();
+  let mut chain = String::with_capacity(48);
   while rate > 2.001 {
-    parts.push("atempo=2.0".into());
+    chain.push_str("atempo=2.0,");
     rate /= 2.0;
   }
   while rate < 0.499 {
-    parts.push("atempo=0.5".into());
+    chain.push_str("atempo=0.5,");
     rate /= 0.5;
   }
-  parts.push(format!("atempo={rate:.5}"));
-  parts.push("aresample=48000".into());
-  parts.join(",")
+  let _ = write!(chain, "atempo={rate:.5},aresample=48000");
+  chain
 }
 
 /// 80 ms stereo click: a bright transient plus a short pitched body.
 fn hit_click() -> Vec<f32> {
   let rate = 48_000.0f32;
   let frames = (rate * 0.08) as usize;
-  let mut samples = Vec::with_capacity(frames * 2);
-  for i in 0..frames {
-    let t = i as f32 / rate;
-    let body = (std::f32::consts::TAU * 760.0 * t).sin() * (-t * 44.0).exp();
-    let sparkle = (std::f32::consts::TAU * 1_520.0 * t).sin() * (-t * 70.0).exp() * 0.4;
-    let click = (-t * 240.0).exp() * 0.5;
-    let sample = ((body + sparkle + click) * 0.32).clamp(-1.0, 1.0);
-    samples.extend([sample, sample]);
-  }
-  samples
+  (0..frames)
+    .into_iter()
+    .flat_map(|i| {
+      let t = i as f32 / rate;
+      let body = (std::f32::consts::TAU * 760.0 * t).sin() * (-t * 44.0).exp();
+      let sparkle = (std::f32::consts::TAU * 1_520.0 * t).sin() * (-t * 70.0).exp() * 0.4;
+      let click = (-t * 240.0).exp() * 0.5;
+      let sample = ((body + sparkle + click) * 0.32).clamp(-1.0, 1.0);
+      [sample, sample]
+    })
+    .collect()
 }
 
 impl Default for AudioEngine {
@@ -287,8 +286,9 @@ pub fn balance_gain(stereo: &[f32]) -> f32 {
   if levels.is_empty() {
     return 1.0;
   }
-  levels.sort_by(f32::total_cmp);
-  let median = levels[levels.len() / 2];
+  let middle = levels.len() / 2;
+  let (_, median, _) = levels.select_nth_unstable_by(middle, f32::total_cmp);
+  let median = *median;
   let gain = (TARGET_RMS / median).clamp(MIN_GAIN, MAX_GAIN);
   let peak = stereo.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
   if peak > 1e-4 { gain.min(0.98 / peak) } else { 1.0 }

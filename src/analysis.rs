@@ -85,12 +85,18 @@ pub fn percentile(values: &[f32], p: f32) -> f32 {
   if sorted.is_empty() {
     return 0.0;
   }
-  sorted.sort_by(f32::total_cmp);
   let pos = p.clamp(0.0, 1.0) * (sorted.len() - 1) as f32;
   let lo = pos.floor() as usize;
   let hi = pos.ceil() as usize;
   let frac = pos - lo as f32;
-  sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+  // Only the two order statistics around `pos` are needed, so select them
+  // instead of sorting the whole sample.
+  let lo_value = *sorted.select_nth_unstable_by(lo, f32::total_cmp).1;
+  if lo == hi {
+    return lo_value;
+  }
+  let hi_value = *sorted.select_nth_unstable_by(hi, f32::total_cmp).1;
+  lo_value * (1.0 - frac) + hi_value * frac
 }
 
 /// Analyze interleaved f32 PCM. `channels` must be at least 1.
@@ -104,11 +110,11 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   let frames = if total_frames < FFT_SIZE { 0 } else { (total_frames - FFT_SIZE) / HOP + 1 };
   let bands = fine_bands(sample_rate);
   let bins = band_bins(&bands, sample_rate);
-  let window: Vec<f32> = (0..FFT_SIZE).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos()).collect();
+  let window: [f32; FFT_SIZE] = std::array::from_fn(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos());
 
   let mut planner = FftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
-  let mut buffer: Vec<Complex<f32>> = vec![Complex::default(); FFT_SIZE];
+  let mut buffer = [Complex::default(); FFT_SIZE];
   let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands { energy: vec![0.0; frames * N_BANDS], flux: vec![0.0; frames * N_BANDS], centroid_hz: vec![0.0; frames], rms: vec![0.0; frames] }).collect();
 
   for frame in 0..frames {
@@ -178,22 +184,22 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
     }
   }
 
-  let mut flux = vec![0.0; frames * N_BANDS];
+  // Fill the already allocated flux matrix in place instead of building a
+  // second full-size buffer and replacing the first.
   for f in 1..frames {
     for b in 0..N_BANDS {
       let delta = out.energy[f * N_BANDS + b] - out.energy[(f - 1) * N_BANDS + b];
-      flux[f * N_BANDS + b] = delta.max(0.0);
+      out.flux[f * N_BANDS + b] = delta.max(0.0);
     }
   }
-  let reference = percentile(&flux, 0.99);
+  let reference = percentile(&out.flux, 0.99);
   if reference > 1e-5 {
-    for value in &mut flux {
+    for value in &mut out.flux {
       *value = (*value / reference).clamp(0.0, 1.0);
     }
   } else {
-    flux.fill(0.0);
+    out.flux.fill(0.0);
   }
-  out.flux = flux;
 }
 
 /// Peak absolute sample per bucket, used as a lightweight waveform thumbnail.

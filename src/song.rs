@@ -5,6 +5,7 @@
 //! is never written; an empty `charts` list means the song only has that
 //! implicit default.
 
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -224,7 +225,17 @@ impl ChartSetting {
   }
 
   /// Compact one-line summary used by the preset list.
-  pub fn summary(&self) -> String { format!("难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len()) }
+  pub fn summary(&self) -> String {
+    let mut out = String::new();
+    self.summary_into(&mut out);
+    out
+  }
+
+  /// Writes [`ChartSetting::summary`] into an existing buffer.
+  pub fn summary_into(&self, out: &mut String) {
+    out.clear();
+    let _ = write!(out, "难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len());
+  }
 }
 
 /// One finished play, shown in the compact history list.
@@ -253,7 +264,14 @@ impl PlayRecord {
   pub fn grade(&self) -> &'static str { grade(self.accuracy, self.full_combo) }
 
   /// Local `MM-DD HH:MM` label, falling back to a dash for pre-epoch times.
-  pub fn when(&self) -> String { chrono::DateTime::from_timestamp(self.timestamp as i64, 0).map_or_else(|| "—".into(), |utc| utc.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string()) }
+  pub fn when(&self) -> String {
+    let mut out = String::new();
+    self.when_into(&mut out);
+    out
+  }
+
+  /// Writes [`PlayRecord::when`] into an existing buffer.
+  pub fn when_into(&self, out: &mut String) { crate::config::write_local_timestamp(self.timestamp, out); }
 }
 
 impl AppData {

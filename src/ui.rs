@@ -2,19 +2,21 @@
 
 mod preview;
 
+use std::fmt::Write as _;
+
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 pub use preview::preview_ui;
 
-use crate::app::{AppData, Appearance, FilePicker, FpsCounter, FpsLimit, PreviewPanel, RESULT_LOOP_DELAY, RecentPanel, Screen, SettingsPanel, TextContrast};
+use crate::app::{AppData, Appearance, FilePicker, FpsCounter, FpsLimit, PreviewPanel, RESULT_LOOP_DELAY, RecentPanel, Screen, ScreenInfo, SettingsPanel, TextContrast};
 use crate::audio::AudioEngine;
 use crate::chart::Chart;
 use crate::config::{BandGain, BandGate, RestartThreshold};
 use crate::difficulty;
 use crate::game::{Gameplay, begin_resume};
 use crate::input::KeyMode;
-use crate::song::{ChartSetting, PlayRecord};
+use crate::song::PlayRecord;
 use crate::tuning::{Field, Origin};
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(113, 214, 255);
@@ -123,17 +125,17 @@ fn apply_contrast_style(ctx: &egui::Context, appearance: &Appearance) {
   ctx.style_mut_of(egui::Theme::Dark, |style| style.visuals.override_text_color = Some(color));
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
+fn heading(ui: &mut egui::Ui, text: impl Into<String>) {
   ui.label(egui::RichText::new(text).size(13.0).strong().color(egui::Color32::from_rgb(174, 184, 212)));
   ui.add_space(2.0);
 }
 
-fn hint(ui: &mut egui::Ui, text: &str) { ui.label(egui::RichText::new(text).size(11.5).color(MUTED)); }
+fn hint(ui: &mut egui::Ui, text: impl Into<String>) { ui.label(egui::RichText::new(text).size(11.5).color(MUTED)); }
 
 /// One-line label that elides anything past `max_width`, keeping very long
 /// titles and paths from widening fixed-size panels. The full text is shown on
 /// hover.
-fn clipped_label(ui: &mut egui::Ui, text: &str, rich: egui::RichText, max_width: f32) -> egui::Response {
+fn clipped_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, rich: egui::RichText, max_width: f32) -> egui::Response {
   let width = max_width.min(ui.available_width()).max(1.0);
   let layout = egui::Layout::left_to_right(egui::Align::Center);
   let response = ui.allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), layout, |ui| ui.add(egui::Label::new(rich).truncate())).inner;
@@ -245,7 +247,9 @@ const TIP_LANE_ALPHA: Tip = Tip::new("音符列不透明度", "游玩时每列�
 const TIP_BACKDROP: Tip = Tip::new("底色叠加", "在背景图或视频之上铺一层对应色调的暗色；100% 时完全不透明。提高它可以压暗视频背景。", "0%");
 const TIP_TEXT_CONTRAST: Tip = Tip::new("文字对比度", "无 / 阴影 / 背景；同时作用于开始界面、设置界面与游玩 HUD。阴影与背景会加深面板底板，游玩 HUD 的阴影不占空间。", "阴影");
 const TIP_TEXT_BG_ALPHA: Tip = Tip::new("文字底色强度", "“背景”对比度模式下文字底板的浓度，也决定菜单面板的加深程度。", "0.38");
-const TIP_BACKGROUND_PATH: Tip = Tip::new("背景", "图片、GIF 或视频的路径。默认是内置背景图；清空后窗口完全透明。输入框失去焦点后立即生效。", "assets/backgrounds/default.jpg");
+const TIP_BACKGROUND_PATH: Tip = Tip::new("背景", "图片、GIF 或视频的路径。任意分辨率都会按原始比例适配；默认是内置背景图；清空后窗口完全透明。输入框失去焦点后立即生效。", "assets/backgrounds/default.jpg");
+const TIP_BACKGROUND_FIT: Tip = Tip::new("画面适配", "铺满会放大并裁剪画面以填满窗口；完整显示会保留整个画面，多余区域使用黑边。", "铺满");
+const TIP_VIDEO_RESOLUTION: Tip = Tip::new("最大解码分辨率", "背景图、动图和视频都按此上限等比解码。屏幕大小跟随当前显示器，原始分辨率最清晰但更占内存与解码时间。", "屏幕大小");
 const TIP_RATE: Tip = Tip::new("倍速", "音频、谱面时钟与视频共用的播放倍率，0.5×–2.0×；保持音调不变。暂停中无法改变。", "1.00");
 const TIP_LENIENCY_MULT: Tip = Tip::new("宽容度倍率", "对完美 / 良好 / 偏移三种判定窗口统一缩放。", "1.00");
 const TIP_NOTE_SPEED_MULT: Tip = Tip::new("音符流速倍率", "只改变视觉下落速度，不改变判定时间。", "1.00");
@@ -363,6 +367,7 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
   menu_zoom(ctx, &windows);
   apply_contrast_style(ctx, &data.appearance);
   let data = &mut *data;
+  let mut regenerate = false;
 
   egui::Window::new("beatforge-menu").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(980.0, 724.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
     ui.spacing_mut().item_spacing.y = 5.0;
@@ -403,17 +408,15 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
 
       heading(left, "媒体");
       card(&data.appearance).show(left, |ui| {
-        match &data.media {
-        Some(media) => {
-          let title = media.info.title.clone();
-          clipped_label(ui, &title, egui::RichText::new(&title).size(15.0).strong().color(TEXT), ui.available_width());
-          let mut meta = format!("{}  ·  {}", format_time(media.duration()), format_channels(media.info.audio_channels));
+        if let Some(media) = &data.media {
+          clipped_label(ui, &media.info.title, egui::RichText::new(&media.info.title).size(15.0).strong().color(TEXT), ui.available_width());
+          let mut meta = String::new();
+          format_time_into(media.duration(), &mut meta);
+          let _ = write!(meta, "  ·  {}", format_channels(media.info.audio_channels));
           if media.info.has_video {
-            meta.push_str(&format!("  ·  视频 {}×{}", media.info.width, media.info.height));
+            let _ = write!(meta, "  ·  视频 {}×{}", media.info.width, media.info.height);
           }
           hint(ui, &meta);
-        }
-        None => {}
         }
         ui.add_space(4.0);
         if data.is_loading() {
@@ -494,11 +497,12 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
           ui.add_space(6.0);
           if let Some(media) = &data.media {
             ui.horizontal(|ui| {
-              let title = media.info.title.clone();
               let width = (ui.available_width() - 62.0).max(80.0);
-              clipped_label(ui, &title, egui::RichText::new(&title).size(14.0).strong(), width);
+              clipped_label(ui, &media.info.title, egui::RichText::new(&media.info.title).size(14.0).strong(), width);
               ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(format_time(media.duration())).size(11.0).color(MUTED));
+                let mut time = String::new();
+                format_time_into(media.duration(), &mut time);
+                ui.label(egui::RichText::new(time).size(11.0).color(MUTED));
               });
             });
           }
@@ -528,24 +532,39 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
         });
         ui.add_space(6.0);
         heading(ui, "谱面");
-        card(&data.appearance).show(ui, |ui| match &data.chart {
-        Some(chart) => {
-          density(ui, chart);
-          ui.add_space(6.0);
-          let (pass, hit, hold) = chart.counts();
-          ui.add_space(4.0);
-          hint(ui, &format!("{} 声道 × {} 列 · BPM {:.1}", chart.channels, chart.lanes_per_channel, chart.bpm));
-          hint(ui, &format!("按键 {}", data.appearance.lane_labels(chart.lane_count.min(8)).join("  ")));
-          let stats = ui.horizontal_wrapped(|ui| {
-            stat(ui, "音符", &chart.notes.len().to_string());
-            stat(ui, "NPS", &format!("{:.1}", chart.nps()));
-            stat(ui, "经过", &pass.to_string());
-            stat(ui, "打击", &hit.to_string());
-            stat(ui, "长按", &hold.to_string());
-          });
-          explain(&stats.response, &TIP_NOTES);
-        }
-        None => {}
+        card(&data.appearance).show(ui, |ui| {
+          if let Some(chart) = &data.chart {
+            density(ui, chart);
+            ui.add_space(6.0);
+            let (pass, hit, hold) = chart.counts();
+            ui.add_space(4.0);
+            let mut line = String::new();
+            let _ = write!(line, "{} 声道 × {} 列 · BPM {:.1}", chart.channels, chart.lanes_per_channel, chart.bpm);
+            hint(ui, &line);
+            line.clear();
+            line.push_str("按键 ");
+            data.appearance.write_lane_labels(chart.lane_count.min(8), "  ", &mut line);
+            hint(ui, &line);
+            let mut value = String::new();
+            let stats = ui.horizontal_wrapped(|ui| {
+              value.clear();
+              let _ = write!(value, "{}", chart.notes.len());
+              stat(ui, "音符", &value);
+              value.clear();
+              let _ = write!(value, "{:.1}", chart.nps());
+              stat(ui, "NPS", &value);
+              value.clear();
+              let _ = write!(value, "{pass}");
+              stat(ui, "经过", &value);
+              value.clear();
+              let _ = write!(value, "{hit}");
+              stat(ui, "打击", &value);
+              value.clear();
+              let _ = write!(value, "{hold}");
+              stat(ui, "长按", &value);
+            });
+            explain(&stats.response, &TIP_NOTES);
+          }
         });
         ui.add_space(6.0);
         let can_start = data.media.is_some() && data.chart.as_ref().is_some_and(|chart| !chart.notes.is_empty()) && !data.is_loading();
@@ -566,19 +585,21 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
     ui.add_space(4.0);
     ui.separator();
     ui.horizontal(|ui| {
-      let status = data.status.clone();
       let width = (ui.available_width() - 150.0).max(120.0);
-      clipped_label(ui, &status, egui::RichText::new(&status).size(11.5).color(MUTED), width);
+      clipped_label(ui, &data.status, egui::RichText::new(&data.status).size(11.5).color(MUTED), width);
       if let Some(error) = config.as_deref().and_then(|sync| sync.error.as_deref()) {
         ui.label(egui::RichText::new(error).size(11.0).color(DANGER));
       }
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if data.dirty && ui.small_button("重新生成谱面").clicked() {
-          data.regenerate();
+          regenerate = true;
         }
       });
     });
   });
+  if regenerate {
+    data.regenerate();
+  }
 }
 
 struct DetailedResult {
@@ -853,14 +874,15 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
     let info = ui.label(egui::RichText::new(format!("歌曲 #{hash:016x} · {} 条谱面设置 · {} 次游玩", data.song.charts.len(), data.song.history.len())).size(11.5).color(MUTED));
     info.on_hover_text(format!("谱面数据：{}", crate::song::song_path(hash).display()));
   }
-  let charts: Vec<ChartSetting> = data.song.charts.clone();
-  if charts.is_empty() {
+  if data.song.charts.is_empty() {
     let response = ui.label(egui::RichText::new("默认谱面（不保存）").size(11.5).color(MUTED));
     explain(&response, &TIP_CHART_LIST);
   }
-  for (index, chart) in charts.iter().enumerate() {
+  let selected_index = data.chart_index;
+  let mut summary = String::new();
+  for (index, chart) in data.song.charts.iter().enumerate() {
     ui.horizontal(|ui| {
-      let selected = data.chart_index == Some(index);
+      let selected = selected_index == Some(index);
       let name_width = (ui.available_width() - 320.0).max(120.0);
       let response = ui
         .scope(|ui| {
@@ -872,7 +894,8 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
       if response.clicked() && !from_pause {
         load_chart = Some(index);
       }
-      hint(ui, &chart.summary());
+      chart.summary_into(&mut summary);
+      hint(ui, &summary);
       let response = ui.add_enabled(!from_pause, egui::Button::new("载入").small());
       explain(&response, &TIP_CHART_LIST);
       if response.clicked() {
@@ -1017,10 +1040,11 @@ fn detailed_ui(ui: &mut egui::Ui, data: &mut AppData, fps: Option<&FpsCounter>, 
 
   let chart_name = data.chart_name_input.clone();
   let has_song = data.song_hash.is_some();
-  if let Some(index) = load_chart {
-    if !from_pause && data.load_chart_setting(index) {
-      dirty = true;
-    }
+  if let Some(index) = load_chart
+    && !from_pause
+    && data.load_chart_setting(index)
+  {
+    dirty = true;
   }
   if let Some(index) = delete_chart {
     data.delete_chart_setting(index);
@@ -1142,9 +1166,10 @@ fn density(ui: &mut egui::Ui, chart: &Chart) {
   }
 }
 
-fn format_time(seconds: f32) -> String {
+fn format_time_into(seconds: f32, out: &mut String) {
   let seconds = seconds.max(0.0) as u32;
-  format!("{}:{:02}", seconds / 60, seconds % 60)
+  out.clear();
+  let _ = write!(out, "{}:{:02}", seconds / 60, seconds % 60);
 }
 
 fn format_channels(channels: usize) -> &'static str {
@@ -1190,7 +1215,9 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Op
   let intro = game.intro_alpha();
   if game.appearance.show_top_info && intro > 0.01 {
     let lane_count = data.chart.as_ref().map(|chart| chart.lane_count).unwrap_or(0);
-    let labels = game.appearance.lane_labels(lane_count).join(" ");
+    let mut sub = String::new();
+    let _ = write!(sub, "{} · ", difficulty::label(game.difficulty));
+    game.appearance.write_lane_labels(lane_count, " ", &mut sub);
     // Keep the top-right info light like the rest of the HUD instead of
     // tinting it with the panel color, which can vanish over dark video.
     let title_color = egui::Color32::from_rgba_unmultiplied(246, 248, 255, (230.0 * intro) as u8);
@@ -1199,7 +1226,7 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Op
       ui.set_width(260.0);
       ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
         contrast_text(ui, &game.title, 12.5, title_color, &game.appearance);
-        contrast_text(ui, &format!("{} · {}", difficulty::label(game.difficulty), labels), 11.0, sub_color, &game.appearance);
+        contrast_text(ui, &sub, 11.0, sub_color, &game.appearance);
       });
     });
   }
@@ -1275,8 +1302,10 @@ pub fn pause_ui(mut contexts: EguiContexts, game: Option<ResMut<Gameplay>>, mut 
 }
 
 pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
-  let Some(result) = data.result.clone() else { return };
   let Ok(ctx) = contexts.ctx_mut() else { return };
+  // Take the result for the duration of the frame instead of cloning it every
+  // frame; it is put back unless a button leaves the screen.
+  let Some(result) = data.result.take() else { return };
   reset_zoom(ctx);
   apply_contrast_style(ctx, &data.appearance);
   if data.params.loop_song {
@@ -1288,11 +1317,12 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
   "D" => DANGER,
   _ => TEXT,
   };
+  let mut replay = false;
+  let mut leave = false;
   egui::Window::new("result").title_bar(false).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(620.0, 630.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
     ui.vertical_centered(|ui| {
-      let title = result.title.clone();
       let width = ui.available_width();
-      clipped_label(ui, &title, egui::RichText::new(&title).size(15.0).color(MUTED), width);
+      clipped_label(ui, &result.title, egui::RichText::new(&result.title).size(15.0).color(MUTED), width);
       ui.label(egui::RichText::new(result.grade()).size(74.0).strong().color(grade_color));
       ui.label(egui::RichText::new(format!("{:07}", result.score)).size(30.0).strong().color(TEXT));
       ui.label(egui::RichText::new(if result.full_combo { "FULL COMBO" } else { "CLEAR" }).size(13.0).color(if result.full_combo { GOLD } else { MUTED }));
@@ -1353,18 +1383,23 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
     ui.add_space(8.0);
     let width = ui.available_width();
     if ui.add_sized([width, 42.0], egui::Button::new(egui::RichText::new("再来一次").size(16.0).strong().color(egui::Color32::from_rgb(7, 15, 22))).fill(ACCENT)).clicked() {
-      data.result = None;
-      data.result_loop_remaining = 0.0;
-      data.ensure_chart();
-      next.set(Screen::Game);
+      replay = true;
     }
     ui.add_space(6.0);
     if ui.add_sized([width, 34.0], egui::Button::new(egui::RichText::new("回到菜单").size(13.0))).clicked() {
-      data.result = None;
-      data.result_loop_remaining = 0.0;
-      next.set(Screen::Menu);
+      leave = true;
     }
   });
+  if replay {
+    data.result_loop_remaining = 0.0;
+    data.ensure_chart();
+    next.set(Screen::Game);
+  } else if leave {
+    data.result_loop_remaining = 0.0;
+    next.set(Screen::Menu);
+  } else {
+    data.result = Some(result);
+  }
 }
 
 fn result_row(ui: &mut egui::Ui, label: &str, value: String, color: egui::Color32) {
@@ -1381,7 +1416,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   apply_contrast_style(ctx, &data.appearance);
-  let entries = data.recent.clone();
+  let entries = &data.recent;
   let current_hash = data.song_hash;
   let selected = panel.selected.filter(|&index| index < entries.len());
   let mut close = false;
@@ -1408,6 +1443,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
       hint(ui, "还没有打开过可重新载入的文件。载入音频或视频后会自动记录在这里。");
       ui.add_space(10.0);
     } else {
+      let mut when = String::new();
       egui::ScrollArea::vertical().max_height(250.0).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
           let is_selected = selected == Some(index);
@@ -1426,7 +1462,8 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
               ui.label(egui::RichText::new("当前").size(10.0).strong().color(ACCENT));
             }
             ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.0).color(MUTED));
-            ui.label(egui::RichText::new(entry.when()).size(10.0).color(MUTED));
+            entry.when_into(&mut when);
+            ui.label(egui::RichText::new(&when).size(10.0).color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
               if ui.small_button("打开").clicked() {
                 select = Some(index);
@@ -1458,8 +1495,14 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
         ui.label(egui::RichText::new(if missing { "文件不存在" } else { "文件存在" }).size(10.5).color(if missing { DANGER } else { MUTED }));
       });
       if !song.charts.is_empty() {
-        let names: Vec<&str> = song.charts.iter().take(6).map(|chart| chart.name.as_str()).collect();
-        hint(ui, &format!("谱面设置：{}", names.join(" · ")));
+        let mut names = String::from("谱面设置：");
+        for (index, chart) in song.charts.iter().take(6).enumerate() {
+          if index > 0 {
+            names.push_str(" · ");
+          }
+          names.push_str(&chart.name);
+        }
+        hint(ui, &names);
       }
     } else {
       hint(ui, "选择一条记录查看它的谱面设置与游玩记录，或直接在下方输入路径。");

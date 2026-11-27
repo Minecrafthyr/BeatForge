@@ -142,6 +142,8 @@ snapshot_fields! {
   ShowFps => appearance.show_fps,
   FpsLimit => appearance.fps_limit,
   BackgroundPath => appearance.background_path,
+  BackgroundFit => appearance.background_fit,
+  VideoResolution => appearance.video_resolution,
   LaneStyle => appearance.lane_style,
   LaneBgColors => appearance.lane_colors,
   LaneNoteColors => appearance.note_colors,

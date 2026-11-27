@@ -192,8 +192,10 @@ pub struct Windows {
 /// Current settings schema version. Version 2 made `background_path` the only
 /// background switch and gives it a non-empty bundled default. Version 3
 /// replaced the single note-kind colors with per-kind color sets that can
-/// follow lanes, use one solid color, or override individual lanes.
-pub const SETTINGS_VERSION: u32 = 3;
+/// follow lanes, use one solid color, or override individual lanes. Version 4
+/// added the background fit and maximum decode resolution options; both default
+/// through serde, so older files need no rewriting.
+pub const SETTINGS_VERSION: u32 = 4;
 
 /// How many previously opened files the "past charts" panel remembers.
 pub const RECENT_LIMIT: usize = 20;
@@ -211,9 +213,29 @@ pub struct RecentSong {
   pub opened_at: u64,
 }
 
+/// Formats a Unix timestamp as the local `MM-DD HH:MM` label shared by the
+/// recent-file and play-history lists, reusing `out` instead of allocating a
+/// fresh string for every visible row.
+pub fn write_local_timestamp(timestamp: u64, out: &mut String) {
+  use std::fmt::Write as _;
+  out.clear();
+  if let Some(utc) = chrono::DateTime::from_timestamp(timestamp as i64, 0) {
+    let _ = write!(out, "{}", utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"));
+  } else {
+    out.push('—');
+  }
+}
+
 impl RecentSong {
   /// Local `MM-DD HH:MM` label, falling back to a dash for pre-epoch times.
-  pub fn when(&self) -> String { chrono::DateTime::from_timestamp(self.opened_at as i64, 0).map_or_else(|| "—".into(), |utc| utc.with_timezone(&chrono::Local).format("%m-%d %H:%M").to_string()) }
+  pub fn when(&self) -> String {
+    let mut out = String::new();
+    self.when_into(&mut out);
+    out
+  }
+
+  /// Writes [`RecentSong::when`] into an existing buffer.
+  pub fn when_into(&self, out: &mut String) { write_local_timestamp(self.opened_at, out); }
 }
 
 /// Inserts or refreshes one recently opened file.
@@ -247,6 +269,16 @@ pub struct Settings {
   /// Previously opened media files, newest first. Older settings files simply
   /// start with an empty list.
   pub recent: Vec<RecentSong>,
+}
+
+/// Borrowed view of [`Settings`], so the auto-save path can serialize the live
+/// application state without cloning every option and the recent-file list.
+#[derive(Serialize)]
+pub struct SettingsRef<'a> {
+  pub version: u32,
+  pub params: &'a Params,
+  pub appearance: &'a Appearance,
+  pub recent: &'a [RecentSong],
 }
 
 /// Location of the persisted settings.
@@ -308,8 +340,9 @@ fn migrate_settings(settings: &mut Settings) {
   }
 }
 
-/// Writes the settings file atomically enough for a small desktop app.
-pub fn save_settings(settings: &Settings) -> Result<(), String> {
+/// Writes the settings file atomically enough for a small desktop app. Accepts
+/// either owned [`Settings`] or a borrowed [`SettingsRef`].
+pub fn save_settings<T: Serialize + ?Sized>(settings: &T) -> Result<(), String> {
   let path = config_path();
   if let Some(parent) = path.parent() {
     std::fs::create_dir_all(parent).map_err(|error| format!("无法创建配置目录 {}：{error}", parent.display()))?;
@@ -444,11 +477,22 @@ mod tests {
     settings.params.gain_bands.push(BandGain::new(240.0, 960.0, 0.77));
     settings.params.hit_sound = false;
     settings.appearance.show_fps = true;
+    settings.appearance.background_fit = crate::app::BackgroundFit::Contain;
+    settings.appearance.video_resolution = crate::app::VideoResolution::Hd1080;
     let text = serde_json::to_string(&settings).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.params.gain_bands, settings.params.gain_bands);
     assert!(!decoded.params.hit_sound);
     assert!(decoded.appearance.show_fps);
+    assert_eq!(decoded.appearance.background_fit, crate::app::BackgroundFit::Contain);
+    assert_eq!(decoded.appearance.video_resolution, crate::app::VideoResolution::Hd1080);
+  }
+
+  #[test]
+  fn older_settings_default_to_cover_and_screen_resolution() {
+    let decoded: Settings = serde_json::from_str(r#"{"version":3,"params":{},"appearance":{"background_path":"assets/backgrounds/default.jpg"}}"#).unwrap();
+    assert_eq!(decoded.appearance.background_fit, crate::app::BackgroundFit::Cover);
+    assert_eq!(decoded.appearance.video_resolution, crate::app::VideoResolution::Screen);
   }
 
   #[test]

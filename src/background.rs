@@ -15,10 +15,10 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use crate::app::{AppData, BackgroundState};
+use crate::app::{AppData, BackgroundFit, BackgroundState, ScreenInfo};
 use crate::game::{Gameplay, clock_running};
 use crate::textures::Textures;
-use crate::video::VideoState;
+use crate::video::{VideoSize, VideoState};
 
 /// Configured when the background field still points at the bundled image.
 pub const DEFAULT_BACKGROUND_PATH: &str = "assets/backgrounds/default.jpg";
@@ -28,13 +28,20 @@ pub const BACKGROUND_BRIGHTNESS: f32 = 0.32;
 const IMAGE_SIZE: Vec2 = Vec2::new(1920.0, 1084.0);
 const BACKGROUND_Z: f32 = -980.0;
 const CUSTOM_Z: f32 = -970.0;
+/// Draws the black bars of the "完整显示" fit mode below every media layer.
+const LETTERBOX_Z: f32 = -990.0;
 const FALLBACK_AREA: Vec2 = Vec2::new(1280.0, 800.0);
+/// Fallback decode size when a source reports no usable dimensions.
 const CUSTOM_WIDTH: u32 = 1280;
 const CUSTOM_HEIGHT: u32 = 720;
 const CUSTOM_FPS: f32 = 30.0;
 
 #[derive(Component)]
 pub struct DefaultBackground;
+
+/// Opaque letterbox behind media shown with [`BackgroundFit::Contain`].
+#[derive(Component)]
+pub struct Letterbox;
 
 /// Absolute path of the bundled background in this installation.
 pub fn bundled_default_path() -> &'static Path {
@@ -57,12 +64,29 @@ pub fn is_bundled_default(path: &str) -> bool {
 
 /// Spawns the bundled background sprite once; the image itself streams in via
 /// the asset server. Custom backgrounds live in [`CustomBackground`].
-pub fn spawn_background(mut commands: Commands, textures: Res<Textures>) { commands.spawn((Sprite { image: textures.background.clone(), custom_size: Some(IMAGE_SIZE), color: Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS), ..default() }, Transform::from_xyz(0.0, 0.0, BACKGROUND_Z), DefaultBackground)); }
+pub fn spawn_background(mut commands: Commands, textures: Res<Textures>) {
+  commands.spawn((Sprite { image: textures.background.clone(), custom_size: Some(IMAGE_SIZE), color: Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS), ..default() }, Transform::from_xyz(0.0, 0.0, BACKGROUND_Z), DefaultBackground));
+  commands.spawn((Sprite::from_color(Color::BLACK, Vec2::splat(10_000.0)), Transform::from_xyz(0.0, 0.0, LETTERBOX_Z), Visibility::Hidden, Letterbox));
+}
 
 /// Returns a size that covers `area` while preserving `aspect`.
 pub fn cover_size(area: Vec2, aspect: f32) -> Vec2 {
   let aspect = aspect.max(0.01);
   if area.x / area.y.max(0.01) > aspect { Vec2::new(area.x, area.x / aspect) } else { Vec2::new(area.y * aspect, area.y) }
+}
+
+/// Returns a size that fits entirely inside `area` while preserving `aspect`.
+pub fn contain_size(area: Vec2, aspect: f32) -> Vec2 {
+  let aspect = aspect.max(0.01);
+  if area.x / area.y.max(0.01) > aspect { Vec2::new(area.y * aspect, area.y) } else { Vec2::new(area.x, area.x / aspect) }
+}
+
+/// Applies the configured "铺满 / 完整显示" fit mode.
+pub fn fit_size(area: Vec2, aspect: f32, fit: BackgroundFit) -> Vec2 {
+  match fit {
+  BackgroundFit::Cover => cover_size(area, aspect),
+  BackgroundFit::Contain => contain_size(area, aspect),
+  }
 }
 
 fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
@@ -76,18 +100,26 @@ fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
     .unwrap_or(FALLBACK_AREA)
 }
 
-/// Keeps the bundled background centered, covering the current camera area,
+/// Keeps the bundled background centered and scaled with the configured fit,
 /// and hides it while a song's video owns the background or a custom background
-/// has produced a frame. The video test uses the live decoder rather than the
+/// has produced a frame. Also toggles the letterbox bars used by contain mode. The video test uses the live decoder rather than the
 /// last presented frame: a paused song keeps its frozen video frame on screen,
 /// and the cover art must not flash in behind it.
-pub fn update_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), With<DefaultBackground>>) {
+pub fn update_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), (With<DefaultBackground>, Without<Letterbox>)>, mut letterboxes: Query<&mut Visibility, (With<Letterbox>, Without<DefaultBackground>)>) {
   let area = camera_area(&projections);
+  let fit = data.appearance.background_fit;
   let enabled = is_bundled_default(&data.appearance.background_path) && !video.playing() && !custom.show();
   for (mut sprite, mut visibility) in &mut backgrounds {
-    sprite.custom_size = Some(IMAGE_SIZE * (area.x / IMAGE_SIZE.x).max(area.y / IMAGE_SIZE.y));
+    sprite.custom_size = Some(fit_size(area, IMAGE_SIZE.x / IMAGE_SIZE.y, fit));
     sprite.color = Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS);
     *visibility = if enabled { Visibility::Visible } else { Visibility::Hidden };
+  }
+  // Contain mode leaves parts of the window uncovered; paint those with an
+  // opaque letterbox instead of showing the desktop through the transparent
+  // window.
+  let letterbox = fit == BackgroundFit::Contain && (enabled || custom.show() || video.playing());
+  for mut visibility in &mut letterboxes {
+    *visibility = if letterbox { Visibility::Visible } else { Visibility::Hidden };
   }
 }
 
@@ -96,6 +128,7 @@ struct ActiveBackground {
   frames: Receiver<Vec<u8>>,
   texture: Handle<Image>,
   sprite: Entity,
+  size: VideoSize,
   next_index: u64,
   visible: bool,
 }
@@ -107,10 +140,18 @@ impl Drop for ActiveBackground {
   }
 }
 
+/// One background path together with the decode budget it was opened with, so
+/// changing the resolution option restarts the decoder.
+#[derive(Clone, PartialEq, Eq)]
+struct BackgroundRequest {
+  path: PathBuf,
+  max_edge: Option<u32>,
+}
+
 /// Non-send resource owning the optional custom background decoder.
 #[derive(Default)]
 pub struct CustomBackground {
-  requested: Option<PathBuf>,
+  requested: Option<BackgroundRequest>,
   active: Option<ActiveBackground>,
   /// Wall time consumed by the frame clock. It accumulates rendered wall time
   /// so the loop can be frozen while a paused song sits in front of it.
@@ -127,14 +168,19 @@ impl CustomBackground {
     }
   }
 
-  fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf) {
-    let Some((child, frames)) = spawn_ffmpeg(&path) else {
+  fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf, max_edge: Option<u32>) {
+    // Probe before opening the pipe so the texture matches the source's
+    // displayed dimensions and aspect ratio. Images, GIFs and videos all work;
+    // only sources beyond the decode budget are scaled down.
+    let fallback = VideoSize::new(CUSTOM_WIDTH, CUSTOM_HEIGHT);
+    let size = crate::loader::probe_video_size(&path).map(|(width, height)| VideoSize::new(width, height)).unwrap_or(fallback).decode(max_edge);
+    let Some((child, frames)) = spawn_ffmpeg(&path, size) else {
       self.message = Some(format!("无法打开背景：{}", path.display()));
       return;
     };
-    let texture = images.add(Image::new(Extent3d { width: CUSTOM_WIDTH, height: CUSTOM_HEIGHT, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (CUSTOM_WIDTH * CUSTOM_HEIGHT * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
-    let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(1280.0, 720.0)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
-    self.active = Some(ActiveBackground { child, frames, texture, sprite, next_index: 0, visible: false });
+    let texture = images.add(Image::new(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (size.width * size.height * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
+    self.active = Some(ActiveBackground { child, frames, texture, sprite, size, next_index: 0, visible: false });
     self.elapsed = 0.0;
     self.message = None;
   }
@@ -142,7 +188,7 @@ impl CustomBackground {
   /// `delta` is the frame time to add to the loop clock; pass 0.0 while the
   /// scene in front of the background is paused so an animated background
   /// freezes along with the song instead of playing on behind it.
-  fn update_frames(&mut self, images: &mut Assets<Image>, area: Vec2, enabled: bool, delta: f32, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+  fn update_frames(&mut self, images: &mut Assets<Image>, area: Vec2, enabled: bool, delta: f32, fit: BackgroundFit, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
     let Some(active) = &mut self.active else { return };
     self.elapsed += delta;
     let target = (self.elapsed * CUSTOM_FPS) as u64;
@@ -171,7 +217,7 @@ impl CustomBackground {
     }
     let visible = enabled && active.visible;
     if let Ok((mut sprite, mut visibility)) = sprites.get_mut(active.sprite) {
-      sprite.custom_size = Some(cover_size(area, CUSTOM_WIDTH as f32 / CUSTOM_HEIGHT as f32));
+      sprite.custom_size = Some(fit_size(area, active.size.aspect(), fit));
       sprite.color = Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS);
       *visibility = if visible { Visibility::Visible } else { Visibility::Hidden };
     }
@@ -189,29 +235,30 @@ fn animation_delta(wall: f32, game: Option<&Gameplay>) -> f32 { if game.is_some_
 /// Applies the configured background path and advances the custom frame stream.
 /// The loop follows the same clock as the gameplay video: it keeps running on
 /// the menus and results but freezes while a paused song is on screen.
-pub fn update_custom_background(time: Res<Time>, background: Res<BackgroundState>, data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+pub fn update_custom_background(time: Res<Time>, background: Res<BackgroundState>, data: Res<AppData>, screen: Res<ScreenInfo>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
   if background.inactive {
     return;
   }
-  let desired = {
+  let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
+  let requested = {
     let path = data.appearance.background_path.trim();
-    (!path.is_empty() && !is_bundled_default(path)).then(|| PathBuf::from(path))
+    (!path.is_empty() && !is_bundled_default(path)).then(|| BackgroundRequest { path: PathBuf::from(path), max_edge })
   };
-  if desired != custom.requested {
+  if requested != custom.requested {
     custom.stop(&mut commands);
-    custom.requested = desired.clone();
-    if let Some(path) = desired {
-      custom.start(&mut commands, &mut images, path);
+    custom.requested = requested.clone();
+    if let Some(request) = requested {
+      custom.start(&mut commands, &mut images, request.path, request.max_edge);
     }
   }
   let area = camera_area(&projections);
   let enabled = !video.playing();
   let delta = animation_delta(time.delta_secs(), game.as_deref());
-  custom.update_frames(&mut images, area, enabled, delta, &mut sprites);
+  custom.update_frames(&mut images, area, enabled, delta, data.appearance.background_fit, &mut sprites);
 }
 
-fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
-  let filter = format!("scale={CUSTOM_WIDTH}:{CUSTOM_HEIGHT}:force_original_aspect_ratio=increase,crop={CUSTOM_WIDTH}:{CUSTOM_HEIGHT}");
+fn spawn_ffmpeg(path: &Path, size: VideoSize) -> Option<(Child, Receiver<Vec<u8>>)> {
+  let filter = format!("scale={}:{}:flags=lanczos,setsar=1", size.width, size.height);
   let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).unwrap_or_default();
   let static_image = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "ico"].contains(&extension.as_str());
   let mut command = Command::new("ffmpeg");
@@ -224,7 +271,7 @@ fn spawn_ffmpeg(path: &Path) -> Option<(Child, Receiver<Vec<u8>>)> {
   let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
   let mut stdout = child.stdout.take()?;
   let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(6);
-  let frame_bytes = (CUSTOM_WIDTH * CUSTOM_HEIGHT * 4) as usize;
+  let frame_bytes = (size.width * size.height * 4) as usize;
   std::thread::Builder::new()
     .name("background-frames".into())
     .spawn(move || {
@@ -253,6 +300,18 @@ mod tests {
     assert!(!is_bundled_default("  "));
     assert!(!is_bundled_default("/tmp/another-wallpaper.png"));
     assert!(bundled_default_path().ends_with(DEFAULT_BACKGROUND_PATH));
+  }
+
+  #[test]
+  fn fit_modes_cover_or_contain_the_window() {
+    let area = Vec2::new(1280.0, 800.0);
+    // A 16:9 picture covers the wider window and leaves black bars above and
+    // below only in contain mode.
+    assert_eq!(fit_size(area, 16.0 / 9.0, BackgroundFit::Cover), Vec2::new(1422.2223, 800.0));
+    assert_eq!(fit_size(area, 16.0 / 9.0, BackgroundFit::Contain), Vec2::new(1280.0, 720.0));
+    // A portrait picture covers by height and contains by height as well.
+    assert_eq!(fit_size(area, 9.0 / 16.0, BackgroundFit::Cover), Vec2::new(1280.0, 2275.5557));
+    assert_eq!(fit_size(area, 9.0 / 16.0, BackgroundFit::Contain), Vec2::new(450.0, 800.0));
   }
 
   #[test]

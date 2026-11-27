@@ -71,14 +71,20 @@ impl Chart {
 
   pub fn last_note_time(&self) -> f32 { self.notes.last().map_or(0.0, Note::end) }
 
-  /// Number of notes in each lane.
-  pub fn lane_counts(&self) -> Vec<usize> {
-    let mut counts = vec![0; self.lane_count];
+  /// Fills `counts` with the number of notes in each lane.
+  pub fn lane_counts_into(&self, counts: &mut [usize]) {
+    counts.fill(0);
     for note in &self.notes {
       if let Some(slot) = counts.get_mut(note.lane) {
         *slot += 1;
       }
     }
+  }
+
+  /// Number of notes in each lane.
+  pub fn lane_counts(&self) -> Box<[usize]> {
+    let mut counts = vec![0; self.lane_count].into_boxed_slice();
+    self.lane_counts_into(&mut counts);
     counts
   }
 }
@@ -241,9 +247,9 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
     chart.notes.push(Note { time: candidate.time, lane, kind, duration: if kind == Hold { duration } else { 0.0 }, channel: candidate.channel, strength: candidate.strength.min(2.0) });
   }
 
-  add_coverage(&mut chart, analysis, &merged, grid, params, frequency.clone(), lane_count, loudness_reference, &pitch_ranks);
+  add_coverage(&mut chart, analysis, &merged, grid, params, &frequency, lane_count, loudness_reference, &pitch_ranks);
   strip_hits_inside_holds(&mut chart);
-  ensure_all_lanes(&mut chart, &candidates, frequency, lane_count);
+  ensure_all_lanes(&mut chart, &candidates, &frequency, lane_count);
   strip_hits_inside_holds(&mut chart);
   chart.notes.sort_by(|a, b| a.time.total_cmp(&b.time));
   chart
@@ -251,7 +257,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
 
 /// Adds pass notes on visibly loud regions that the density-limited selection
 /// left empty, so a track never has audible, completely chartless passages.
-fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: BeatGrid, params: &Params, frequency: Range<f32>, lane_count: usize, loudness_reference: f32, pitch_ranks: &[f32]) {
+fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: BeatGrid, params: &Params, frequency: &Range<f32>, lane_count: usize, loudness_reference: f32, pitch_ranks: &[f32]) {
   let min_gap = if params.difficulty <= 4 { 0.50 } else { 0.32 };
   let loud_threshold = 0.52;
   let mut last_added = f32::NEG_INFINITY;
@@ -272,7 +278,7 @@ fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: B
       continue;
     }
     let centroid = merged.centroid[channel * merged.frames + frame];
-    let lane = if pitch_ranks.is_empty() { lane_for(centroid, frequency.clone(), lane_count) } else { lane_for_rank(centroid, pitch_ranks, lane_count) };
+    let lane = if pitch_ranks.is_empty() { lane_for(centroid, frequency, lane_count) } else { lane_for_rank(centroid, pitch_ranks, lane_count) };
     if inside_hold(chart, lane, time) {
       continue;
     }
@@ -296,7 +302,7 @@ fn is_peak(scores: &[f32], frame: usize) -> bool { scores[frame] >= scores[frame
 /// The actual low/high frequency limits of the track, derived from per-band
 /// average energy rather than from the analyzer's fixed 30 Hz–16 kHz range.
 fn content_range(analysis: &Analysis) -> Range<f32> {
-  let mut per_band = vec![0.0f32; N_BANDS];
+  let mut per_band = [0.0f32; N_BANDS];
   for channel in &analysis.channels {
     for frame in 0..analysis.frames {
       for (band, value) in per_band.iter_mut().enumerate() {
@@ -324,7 +330,7 @@ fn lane_for_rank(centroid: f32, sorted: &[f32], lanes: usize) -> usize {
   (rank * lanes / sorted.len()).min(lanes - 1)
 }
 
-fn lane_for(centroid: f32, frequency: Range<f32>, lanes: usize) -> usize {
+fn lane_for(centroid: f32, frequency: &Range<f32>, lanes: usize) -> usize {
   if lanes <= 1 {
     return 0;
   }
@@ -351,14 +357,15 @@ fn choose_lane(preferred: usize, lanes: usize, time: f32, lane_free: &[f32], rol
 
 fn inside_hold(chart: &Chart, lane: usize, time: f32) -> bool { chart.notes.iter().any(|note| note.kind == Hold && note.lane == lane && time > note.time + 0.01 && time < note.end() - 0.01) }
 
-fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: Range<f32>, lane_count: usize) {
-  let counts = chart.lane_counts();
-  for lane in 0..lane_count {
-    if counts[lane] > 0 {
+fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Range<f32>, lane_count: usize) {
+  let mut counts = [0usize; 8];
+  chart.lane_counts_into(&mut counts);
+  for (lane, &count) in counts.iter().take(lane_count).enumerate() {
+    if count > 0 {
       continue;
     }
     let mut added = 0;
-    for candidate in candidates.iter().filter(|candidate| lane_for(candidate.centroid, frequency.clone(), lane_count) == lane) {
+    for candidate in candidates.iter().filter(|candidate| lane_for(candidate.centroid, frequency, lane_count) == lane) {
       if inside_hold(chart, lane, candidate.time) {
         continue;
       }
@@ -433,7 +440,7 @@ fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: 
     .iter()
     .filter_map(|gate| {
       let range = band_range(bands, gate.range.clone());
-      (!range.is_empty()).then(|| (range, gate.threshold))
+      (!range.is_empty()).then_some((range, gate.threshold))
     })
     .collect();
   if gates.is_empty() {
@@ -590,9 +597,9 @@ mod tests {
   #[test]
   fn pitch_mapping_spans_the_frequency_extremes() {
     let frequency = 30.0..16_000.0;
-    assert_eq!(lane_for(40.0, frequency.clone(), 4), 0);
-    assert_eq!(lane_for(12_000.0, frequency.clone(), 4), 3);
-    assert_eq!(lane_for(900.0, frequency, 1), 0);
+    assert_eq!(lane_for(40.0, &frequency, 4), 0);
+    assert_eq!(lane_for(12_000.0, &frequency, 4), 3);
+    assert_eq!(lane_for(900.0, &frequency, 1), 0);
   }
 
   #[test]
@@ -626,9 +633,9 @@ mod tests {
   #[test]
   fn repeated_pitch_keeps_its_lane() {
     let frequency = 40.0..10_000.0;
-    let first = lane_for(880.0, frequency.clone(), 6);
+    let first = lane_for(880.0, &frequency, 6);
     for _ in 0..8 {
-      assert_eq!(lane_for(880.0, frequency.clone(), 6), first);
+      assert_eq!(lane_for(880.0, &frequency, 6), first);
     }
   }
 
