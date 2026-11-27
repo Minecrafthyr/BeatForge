@@ -266,11 +266,20 @@ impl Gameplay {
 }
 
 /// Starts the post-pause countdown instead of resuming immediately.
+///
+/// The pre-song intro countdown is already a grace period with nothing to
+/// prepare for, so resuming during it continues that countdown instead of
+/// stacking a second one in front of it.
 pub fn begin_resume(game: &mut Gameplay, audio: &AudioEngine) {
   if game.finished {
     return;
   }
   game.paused = false;
+  if !game.started {
+    game.resuming = false;
+    game.resume_countdown = 0.0;
+    return;
+  }
   game.resuming = true;
   game.resume_countdown = RESUME_COUNTDOWN;
   audio.pause();
@@ -1552,6 +1561,28 @@ mod tests {
     let game = world.resource::<Gameplay>();
     assert!(game.resuming && !game.paused, "Esc on the pause screen starts the countdown");
     assert!(!clock_running(game), "the video stays frozen during the countdown");
+  }
+
+  #[test]
+  fn resuming_during_the_intro_countdown_does_not_stack_a_second_countdown() {
+    let mut world = World::new();
+    world.insert_resource(ButtonInput::<KeyCode>::default());
+    let mut game = Gameplay { time: -1.6, ..Gameplay::synthetic() };
+    game.started = false;
+    world.insert_resource(game);
+    world.insert_resource(SettingsPanel::default());
+    world.insert_resource(PreviewPanel::default());
+    world.insert_non_send(AudioEngine::no_output());
+
+    press_escape(&mut world);
+    assert!(world.resource::<Gameplay>().paused, "Esc must pause the intro countdown");
+
+    press_escape(&mut world);
+    let game = world.resource::<Gameplay>();
+    assert!(!game.paused, "resuming before the song starts must unpause immediately");
+    assert!(!game.resuming && game.resume_countdown == 0.0, "the post-pause countdown must not run before the song starts");
+    assert!(clock_running(game), "the intro countdown continues from where it stopped");
+    assert_eq!(game.time, -1.6, "the intro countdown resumes from the frozen time");
   }
 
   #[test]

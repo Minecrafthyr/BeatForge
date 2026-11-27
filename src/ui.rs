@@ -284,7 +284,7 @@ const TIP_RESET: Tip = Tip::new("重置所有选项", "恢复分析、外观、�
 const TIP_CHART_NAME: Tip = Tip::new("谱面名称", "保存谱面设置时使用的名称；覆盖当前设置时沿用已选名称。", "歌曲名");
 const TIP_CHART_LIST: Tip = Tip::new("谱面设置", "保存当前的分析（难度、声道、频段）与音符列（样式、列颜色、音符类型颜色、键位）配置；默认谱面不会写入列表，列表为空即表示只使用默认谱面。谱面设置未包含的选项切换到该来源时会回退到默认谱面。暂停中无法载入会改变谱面的设置。", "默认谱面");
 const TIP_HISTORY: Tip = Tip::new("游玩历史", "每次结算都会记录在这里，按时间倒序显示等级、分数、准确率与判定分布；自动演示不计入。", "空");
-const TIP_CONTINUE: Tip = Tip::new("继续", "继续后会先倒计时 3 秒，期间时钟与音频保持暂停。", "—");
+const TIP_CONTINUE: Tip = Tip::new("继续", "继续后会先倒计时，期间时钟与音频保持暂停。", "—");
 const TIP_START: Tip = Tip::new("开始游玩", "载入当前谱面并开始游戏；游戏中按 Esc 暂停。", "—");
 
 /// Gameplay-wide options shared by the main menu, detailed settings and the
