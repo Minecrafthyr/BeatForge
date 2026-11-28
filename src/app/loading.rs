@@ -10,7 +10,7 @@ use crate::tuning::Field;
 
 pub(super) enum LoadMsg {
   Progress(f32, String),
-  Finished(Result<LoadedMedia, String>),
+  Finished(Result<Box<LoadedMedia>, String>),
 }
 
 pub(super) struct LoadJob {
@@ -18,7 +18,7 @@ pub(super) struct LoadJob {
 }
 
 pub(super) fn spawn_job<F>(name: &str, work: F) -> LoadJob
-where F: FnOnce(&mut dyn FnMut(LoadMsg)) -> Result<LoadedMedia, String> + Send + 'static {
+where F: FnOnce(&mut dyn FnMut(LoadMsg)) -> Result<Box<LoadedMedia>, String> + Send + 'static {
   let (tx, rx) = channel();
   std::thread::Builder::new()
     .name(name.into())

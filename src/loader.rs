@@ -234,7 +234,7 @@ pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<[f32]> {
 }
 
 /// Probe, decode, analyze and prepare playback samples in one blocking call.
-pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMedia, String> {
+pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<Box<LoadedMedia>, String> {
   progress(0.01, "计算文件哈希…");
   let hash = crate::song::hash_file(path)?;
   progress(0.02, "读取媒体信息…");
@@ -253,7 +253,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
   let stereo = to_stereo(samples, info.audio_channels);
   let balance_gain = crate::audio::balance_gain(&stereo);
   progress(1.0, "就绪");
-  Ok(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame })
+  Ok(Box::new(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame }))
 }
 
 #[cfg(test)]

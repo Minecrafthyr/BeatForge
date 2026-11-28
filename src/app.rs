@@ -66,7 +66,7 @@ pub const RESULT_LOOP_DELAY: f32 = 4.0;
 pub struct AppData {
   pub params: Params,
   pub appearance: Appearance,
-  pub media: Option<LoadedMedia>,
+  pub media: Option<Box<LoadedMedia>>,
   pub chart: Option<chart::Chart>,
   pub progress: f32,
   pub status: String,
@@ -163,7 +163,7 @@ impl AppData {
     self.status = "正在合成演示曲目…".into();
     self.load = Some(spawn_job("demo-load", move |send| {
       let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
-      Ok(demo_media(&mut progress))
+      Ok(Box::new(demo_media(&mut progress)))
     }));
   }
 

@@ -261,8 +261,6 @@ impl Gameplay {
   /// Key bound to a preview lane, for turning real key presses into test hits.
   pub fn preview_lane_key(&self, lane: usize) -> Option<KeyCode> { self.lanes.get(lane).map(|lane| lane.key) }
 
-  pub fn preview_lane_count(&self) -> usize { self.lanes.len() }
-
   /// Lights or dims a lane receptor while a key is held, exactly like gameplay.
   pub fn preview_pressed(&mut self, lane: usize, pressed: bool) {
     if let Some(lane) = self.lanes.get_mut(lane) {

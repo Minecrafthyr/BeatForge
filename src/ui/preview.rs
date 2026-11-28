@@ -118,7 +118,7 @@ pub fn preview_ui(
   // Turn lane keys into real gameplay hit feedback and keep the receptors lit.
   let mut tests = Vec::with_capacity(9);
   if let Some(game) = game.as_deref_mut() {
-    let lanes = game.preview_lane_count();
+    let lanes = game.lanes.len();
     if !typing && panel.listening.is_none() {
       for lane in 0..lanes {
         let Some(key) = game.preview_lane_key(lane) else { continue };
@@ -786,11 +786,9 @@ fn lane_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: ColorKind) {
           kind.get(&mut data.appearance).set_override(lane, color_floats(rgb));
           changed = true;
         }
-        if kind.get(&mut data.appearance).is_override(lane) {
-          if ui.small_button("↺").on_hover_text(format!("恢复第 {} 列自动颜色", lane + 1)).clicked() {
-            kind.get(&mut data.appearance).clear_override(lane);
-            changed = true;
-          }
+        if kind.get(&mut data.appearance).is_override(lane) && ui.small_button("↺").on_hover_text(format!("恢复第 {} 列自动颜色", lane + 1)).clicked() {
+          kind.get(&mut data.appearance).clear_override(lane);
+          changed = true;
         }
       }
     });
@@ -848,11 +846,9 @@ fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind,
           data.appearance.note_kind_colors_mut(kind).set_override(lane, color_floats(rgb));
           changed = true;
         }
-        if data.appearance.note_kind_colors(kind).is_override(lane) {
-          if ui.small_button("↺").on_hover_text(format!("恢复第 {} 列的列颜色", lane + 1)).clicked() {
-            data.appearance.note_kind_colors_mut(kind).clear_override(lane);
-            changed = true;
-          }
+        if data.appearance.note_kind_colors(kind).is_override(lane) && ui.small_button("↺").on_hover_text(format!("恢复第 {} 列的列颜色", lane + 1)).clicked() {
+          data.appearance.note_kind_colors_mut(kind).clear_override(lane);
+          changed = true;
         }
       }
     });
