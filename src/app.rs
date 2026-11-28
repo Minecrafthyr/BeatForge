@@ -25,7 +25,7 @@ use crate::chart;
 use crate::config::{Params, RecentSong};
 use crate::demo::demo_media;
 use crate::loader::{LoadedMedia, load};
-use crate::song::SongData;
+use crate::song::{SongData, next_chart_name};
 use crate::tuning::{Field, Layers, Origin};
 
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,7 +77,7 @@ pub struct AppData {
   /// no automatic restart is pending.
   pub result_loop_remaining: f32,
   pub autoplay: bool,
-  /// Text shown in the detailed settings background path editor.
+  /// Text shown in the appearance page's background path editor.
   pub background_input: String,
   /// Content hash of the loaded media, used to find its per-song data.
   pub song_hash: Option<u64>,
@@ -87,7 +87,7 @@ pub struct AppData {
   pub chart_index: Option<usize>,
   /// Name typed into the "save chart preset" field.
   pub chart_name_input: String,
-  /// Last per-song save failure, shown in the settings panel.
+  /// Last per-song save failure, shown in the chart info page.
   pub song_error: Option<String>,
   /// Previously opened media files, newest first.
   pub recent: Vec<RecentSong>,
@@ -104,7 +104,7 @@ impl AppData {
     let crate::config::Settings { params, appearance, recent, .. } = crate::config::load_settings().unwrap_or_default();
     let layers = Layers::new(&params, &appearance);
     let origins = layers.infer_origins(&params, &appearance);
-    let mut data = Self { params, appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "默认谱面".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
+    let mut data = Self { params, appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "谱面设置 1".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
     data.background_input = data.appearance.background_path.clone();
     if options.autoplay {
       data.params.autoplay = true;
@@ -173,12 +173,61 @@ impl AppData {
     Ok(())
   }
 
+  /// Name shown for the loaded media: the per-song custom name when set,
+  /// otherwise the metadata title.
+  pub fn song_name(&self) -> &str {
+    let fallback = self.media.as_ref().map_or("未载入", |media| media.info.title.as_str());
+    self.song.display_name(fallback)
+  }
+
+  /// Renames the loaded song without touching its media file. The name is
+  /// stored in the per-song data and mirrored into the recent-file list.
+  pub fn rename_song(&mut self, name: &str) {
+    self.song.name = name.to_owned();
+    let display = self.song_name().to_owned();
+    if let Some(hash) = self.song_hash {
+      if let Some(entry) = self.recent.iter_mut().find(|entry| entry.hash == hash) {
+        entry.title = display.clone();
+      }
+      if self.status.starts_with("已载入：") {
+        self.status = format!("已载入：{display}");
+      }
+      self.persist_song();
+    }
+  }
+
+  /// Edits the stored media path of one recent entry without opening it.
+  pub fn set_recent_path(&mut self, hash: u64, path: String) {
+    if let Some(entry) = self.recent.iter_mut().find(|entry| entry.hash == hash) {
+      entry.path = path;
+    }
+  }
+
   /// Removes one past-chart entry. The per-song JSON for its hash is left in
   /// place, so re-opening the same file later restores its presets and history.
   pub fn remove_recent(&mut self, index: usize) {
     if index < self.recent.len() {
       self.recent.remove(index);
     }
+  }
+
+  /// Deletes a saved chart's presets and play history from disk and forgets it
+  /// in the recent-file list. If the deleted chart is loaded, the in-memory
+  /// song data is dropped so later edits do not write it back.
+  pub fn delete_recent_chart(&mut self, index: usize) -> Result<(), String> {
+    let Some(entry) = self.recent.get(index) else { return Ok(()) };
+    let hash = entry.hash;
+    crate::song::delete_song(hash)?;
+    self.recent.remove(index);
+    if self.song_hash == Some(hash) {
+      self.song_hash = None;
+      self.song = SongData::default();
+      self.chart_index = None;
+      self.layers.chart = None;
+      self.chart_name_input = next_chart_name(&self.song.charts);
+      self.infer_origins();
+    }
+    Ok(())
   }
 
   pub fn is_loading(&self) -> bool { self.load.is_some() }
@@ -207,13 +256,13 @@ impl AppData {
         self.progress = 1.0;
         match result {
         Ok(media) => {
-          self.params.merge_channels = self.params.merge_channels.clamp(1, media.info.audio_channels.min(8));
-          self.status.clear();
-          _ = write!(self.status, "已载入：{}", media.info.title);
           self.error = None;
           let hash = media.hash;
-          self.open_song(hash, &media.info.title);
-          self.note_recent(&media.info.path, hash, &media.info.title);
+          self.open_song(hash, &media.info.title, media.info.audio_channels);
+          self.note_recent(&media.info.path, hash);
+          self.status.clear();
+          let name = self.song_name().to_owned();
+          _ = write!(self.status, "已载入：{name}");
           self.media = Some(media);
           self.regenerate();
         }
@@ -253,6 +302,7 @@ impl AppData {
     self.appearance = Appearance::default();
     self.layers.chart = None;
     self.chart_index = None;
+    self.chart_name_input = next_chart_name(&self.song.charts);
     self.refresh_default_chart();
     self.layers.manual = self.current_snapshot();
     self.origins.clear();

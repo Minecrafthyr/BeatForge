@@ -95,7 +95,7 @@ pub fn pause_ui(mut contexts: EguiContexts, game: Option<ResMut<Gameplay>>, mut 
         resume = true;
       }
       ui.add_space(6.0);
-      if ui.add_sized([width, 32.0], egui::Button::new(egui::RichText::new("设置").size(13.0))).clicked() {
+      if ui.add_sized([width, 32.0], egui::Button::new(egui::RichText::new("选项").size(13.0))).clicked() {
         open_settings = true;
       }
       ui.add_space(6.0);

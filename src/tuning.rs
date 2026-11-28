@@ -366,6 +366,28 @@ mod tests {
   }
 
   #[test]
+  fn channel_merge_returns_to_the_default_chart_after_a_mono_song() {
+    let mut data = fresh();
+    data.open_song(0x1111_1111_1111_1111, "单声道", 1);
+    assert_eq!(data.params.merge_channels, 1);
+    assert_eq!(data.origin(Field::MergeChannels), Origin::DefaultChart);
+
+    data.open_song(0x2222_2222_2222_2222, "立体声", 2);
+    assert_eq!(data.params.merge_channels, Params::default().merge_channels);
+    assert_eq!(data.origin(Field::MergeChannels), Origin::DefaultChart);
+  }
+
+  #[test]
+  fn manual_channel_merge_survives_opening_another_song() {
+    let mut data = fresh();
+    data.params.merge_channels = 1;
+    data.mark_manual(Field::MergeChannels);
+    data.open_song(0x3333_3333_3333_3333, "立体声", 2);
+    assert_eq!(data.params.merge_channels, 1);
+    assert_eq!(data.origin(Field::MergeChannels), Origin::Manual);
+  }
+
+  #[test]
   fn applying_the_default_chart_drops_the_saved_layer() {
     let mut data = fresh();
     data.song.charts.push(ChartSetting { difficulty: 9, merge_channels: 1, lanes_per_channel: 4, ..ChartSetting::default() });

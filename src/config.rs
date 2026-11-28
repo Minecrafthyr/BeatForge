@@ -205,7 +205,7 @@ pub const RECENT_LIMIT: usize = 20;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecentSong {
-  /// Last known path, which can be edited from the recent panel.
+  /// Last known path, editable from the chart info page.
   pub path: String,
   pub hash: u64,
   pub title: String,

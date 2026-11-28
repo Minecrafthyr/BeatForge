@@ -61,6 +61,23 @@ pub fn songs_dir() -> PathBuf {
 
 pub fn song_path(hash: u64) -> PathBuf { songs_dir().join(format!("{hash:016x}.json")) }
 
+/// Removes one song's saved chart data. A missing file is already the desired
+/// end state, so it is accepted silently.
+pub fn delete_song(hash: u64) -> Result<(), String> {
+  let path = song_path(hash);
+  match std::fs::remove_file(&path) {
+  Ok(()) => Ok(()),
+  Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+  Err(error) => Err(format!("无法删除 {}：{error}", path.display())),
+  }
+}
+
+/// Lowest unused index-style preset name, e.g. `谱面设置 1`.
+pub fn next_chart_name(charts: &[ChartSetting]) -> String { (1..).map(|index| format!("谱面设置 {index}")).find(|candidate| charts.iter().all(|chart| chart.name != *candidate)).expect("an unused preset name always exists") }
+
+/// Persists edits made on the chart info page for a song that is not loaded.
+pub(crate) fn save_song_data(hash: u64, data: &SongData) -> Result<(), String> { save_song(hash, data) }
+
 /// Reads one song's data; a missing or malformed file is simply empty.
 pub fn load_song(hash: u64) -> SongData { read_song(&song_path(hash)) }
 
@@ -89,6 +106,9 @@ fn write_song(path: &Path, data: &SongData) -> Result<(), String> {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SongData {
+  /// Player-facing song name. Empty means "use the media metadata title";
+  /// it is independent of the file name and path.
+  pub name: String,
   /// Saved chart presets. The implicit default chart is never stored here.
   pub charts: Vec<ChartSetting>,
   /// Newest plays are appended at the end.
@@ -97,6 +117,12 @@ pub struct SongData {
 
 impl SongData {
   pub fn best(&self) -> Option<&PlayRecord> { self.history.iter().max_by(|a, b| a.score.cmp(&b.score).then(a.accuracy.total_cmp(&b.accuracy))) }
+
+  /// Name shown in the UI; `fallback` is the media metadata / file title.
+  pub fn display_name<'a>(&'a self, fallback: &'a str) -> &'a str {
+    let name = self.name.trim();
+    if name.is_empty() { fallback } else { name }
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,7 +160,7 @@ impl Default for ChartSetting {
     let params = Params::default();
     let appearance = Appearance::default();
     Self {
-      name: "默认谱面".into(),
+      name: "谱面设置 1".into(),
       background: None,
       difficulty: params.difficulty,
       merge_channels: params.merge_channels,
@@ -273,19 +299,32 @@ impl PlayRecord {
 
 impl AppData {
   /// Loads the song data for freshly opened media and clears the chart layer.
-  pub fn open_song(&mut self, hash: u64, title: &str) {
+  ///
+  /// `source_channels` constrains the channel merge. Unless the value was set
+  /// by hand, it is taken from the default chart again so a mono track's
+  /// automatic clamp to 1 does not stick as a manual value on the next song.
+  pub fn open_song(&mut self, hash: u64, title: &str, source_channels: usize) {
+    let manual_merge = self.origin(Field::MergeChannels) == Origin::Manual;
     self.song_hash = Some(hash);
     self.song = load_song(hash);
     self.chart_index = None;
     self.layers.chart = None;
-    self.chart_name_input = title.to_owned();
+    if self.song.name.trim().is_empty() {
+      self.song.name = title.to_owned();
+    }
+    self.chart_name_input = next_chart_name(&self.song.charts);
     self.song_error = None;
     self.refresh_default_chart();
+    let source_channels = source_channels.clamp(1, 8);
+    self.params.merge_channels = if manual_merge { self.params.merge_channels } else { self.layers.default_chart.params.merge_channels }.clamp(1, source_channels);
     self.layers.manual = self.current_snapshot();
     self.infer_origins();
+    if !manual_merge {
+      self.origins.insert(Field::MergeChannels, Origin::DefaultChart);
+    }
   }
 
-  fn persist_song(&mut self) {
+  pub(crate) fn persist_song(&mut self) {
     let Some(hash) = self.song_hash else { return };
     match save_song(hash, &self.song) {
     Ok(()) => self.song_error = None,
@@ -295,12 +334,13 @@ impl AppData {
 
   /// Remembers successfully opened media in the past-charts list. Built-in /
   /// synthetic tracks have no reopenable file and are intentionally skipped.
-  pub fn note_recent(&mut self, path: &Path, hash: u64, title: &str) {
+  pub fn note_recent(&mut self, path: &Path, hash: u64) {
     if !path.is_file() {
       return;
     }
+    let title = self.song_name().to_owned();
     let opened_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs());
-    let notice = crate::config::record_recent(&mut self.recent, path.to_string_lossy().into_owned(), hash, title.to_owned(), opened_at);
+    let notice = crate::config::record_recent(&mut self.recent, path.to_string_lossy().into_owned(), hash, title, opened_at);
     if let Some(notice) = notice {
       self.recent_notice = Some(notice);
     }
@@ -335,7 +375,7 @@ impl AppData {
       self.song.charts.len() - 1
     };
     self.chart_index = Some(index);
-    self.chart_name_input = setting.name.clone();
+    self.chart_name_input = if overwrite { setting.name.clone() } else { next_chart_name(&self.song.charts) };
     self.params.difficulty = setting.difficulty;
     self.refresh_default_chart();
     let audio_only = self.media.as_ref().is_none_or(|media| !media.info.has_video);
@@ -394,11 +434,22 @@ impl AppData {
     Some(current) if current == index => {
       self.chart_index = None;
       self.layers.chart = None;
+      self.chart_name_input = next_chart_name(&self.song.charts);
     }
     Some(current) if current > index => self.chart_index = Some(current - 1),
     _ => {}
     }
     self.infer_origins();
+    self.persist_song();
+  }
+
+  /// Forgets every recorded play of the loaded song and persists the change.
+  /// Saved chart presets are kept.
+  pub fn clear_history(&mut self) {
+    if self.song.history.is_empty() {
+      return;
+    }
+    self.song.history.clear();
     self.persist_song();
   }
 
@@ -449,6 +500,51 @@ mod tests {
   }
 
   #[test]
+  fn renaming_and_deleting_a_chart_updates_the_recent_entry_and_the_disk() {
+    let hash = hash_bytes(b"rename-delete-test");
+    let path = song_path(hash);
+    write_song(&path, &SongData { name: "原名称".into(), ..Default::default() }).unwrap();
+    let mut data = AppData::new(&crate::app::StartOptions::default());
+    data.song_hash = Some(hash);
+    data.song = read_song(&path);
+    data.recent.clear();
+    data.recent.push(crate::config::RecentSong { path: "/tmp/rename-delete.flac".into(), hash, title: "原名称".into(), opened_at: 1 });
+
+    data.rename_song("新名称");
+    assert_eq!(data.recent[0].title, "新名称");
+    assert_eq!(read_song(&path).name, "新名称");
+
+    data.delete_recent_chart(0).unwrap();
+    assert!(data.recent.is_empty());
+    assert_eq!(data.song_hash, None);
+    assert!(!path.exists());
+  }
+
+  #[test]
+  fn clearing_the_history_keeps_the_presets_and_the_semantics_of_the_disk_file() {
+    let hash = hash_bytes(b"clear-history-test");
+    let path = song_path(hash);
+    write_song(&path, &SongData { charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 2000, ..Default::default() }], ..Default::default() }).unwrap();
+    let mut data = AppData::new(&crate::app::StartOptions::default());
+    data.song_hash = Some(hash);
+    data.song = read_song(&path);
+
+    data.clear_history();
+    assert!(data.song.history.is_empty());
+    assert_eq!(data.song.best(), None);
+    assert_eq!(data.song.charts.len(), 1, "chart presets survive clearing the history");
+    let saved = read_song(&path);
+    assert!(saved.history.is_empty());
+    assert_eq!(saved.charts.len(), 1);
+
+    // A history-less entry was already the desired state: nothing is rewritten.
+    std::fs::write(&path, "{").unwrap();
+    data.clear_history();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
+    _ = std::fs::remove_file(&path);
+  }
+
+  #[test]
   fn hash_is_stable_and_sensitive() {
     assert_eq!(hash_bytes(b"beatforge"), hash_bytes(b"beatforge"));
     assert_ne!(hash_bytes(b"beatforge"), hash_bytes(b"beatforge "));
@@ -465,12 +561,38 @@ mod tests {
     setting.note_colors.set_override(1, [0.4, 0.9, 0.1]);
     setting.note_hit_colors.solid = Some([0.8, 0.2, 0.1]);
     setting.lane_keys = vec!["A".into(), "B".into()];
-    let data = SongData { charts: vec![setting.clone()], history: vec![PlayRecord { score: 100, accuracy: 0.98, ..Default::default() }] };
+    let data = SongData { charts: vec![setting.clone()], history: vec![PlayRecord { score: 100, accuracy: 0.98, ..Default::default() }], ..Default::default() };
     let text = serde_json::to_string(&data).unwrap();
     let decoded: SongData = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.charts, vec![setting]);
     assert_eq!(decoded.charts[0].note_hit_colors.solid, Some([0.8, 0.2, 0.1]));
     assert_eq!(decoded.history[0].score, 100);
+  }
+
+  #[test]
+  fn new_preset_names_use_the_lowest_free_index() {
+    assert_eq!(next_chart_name(&[]), "谱面设置 1");
+    let charts = vec![ChartSetting { name: "谱面设置 2".into(), ..ChartSetting::default() }, ChartSetting { name: "自定名称".into(), ..ChartSetting::default() }];
+    assert_eq!(next_chart_name(&charts), "谱面设置 1");
+    let charts = vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }];
+    assert_eq!(next_chart_name(&charts), "谱面设置 2");
+  }
+
+  #[test]
+  fn opening_a_song_keeps_its_custom_name_and_starts_preset_names_at_the_index() {
+    let hash = hash_bytes(b"song-name-test");
+    let path = song_path(hash);
+    write_song(&path, &SongData { name: "自定义曲名".into(), charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], ..Default::default() }).unwrap();
+    let mut data = AppData::new(&crate::app::StartOptions::default());
+    data.open_song(hash, "文件名标题", 2);
+    assert_eq!(data.song_name(), "自定义曲名");
+    assert_eq!(data.chart_name_input, "谱面设置 2");
+    _ = std::fs::remove_file(&path);
+
+    let mut data = AppData::new(&crate::app::StartOptions::default());
+    data.open_song(hash, "文件名标题", 2);
+    assert_eq!(data.song_name(), "文件名标题", "a missing song file falls back to the media title");
+    assert_eq!(data.chart_name_input, "谱面设置 1");
   }
 
   #[test]
@@ -508,7 +630,7 @@ mod tests {
   #[test]
   fn song_files_round_trip_on_disk() {
     let path = std::env::temp_dir().join(format!("beatforge-song-{}-{}.json", std::process::id(), hash_bytes(b"temp")));
-    let data = SongData { charts: vec![ChartSetting { name: "磁盘测试".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 4321, accuracy: 0.9, ..Default::default() }] };
+    let data = SongData { name: "磁盘测试曲目".into(), charts: vec![ChartSetting { name: "磁盘测试".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 4321, accuracy: 0.9, ..Default::default() }] };
     write_song(&path, &data).unwrap();
     let decoded = read_song(&path);
     assert_eq!(decoded.charts[0].name, "磁盘测试");

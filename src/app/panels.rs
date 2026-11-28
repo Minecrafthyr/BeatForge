@@ -1,8 +1,10 @@
 use bevy::prelude::Resource;
 
-/// Shared overlay state for the detailed settings window. It can be opened
-/// from the menu or from the pause screen; the analysis section is hidden in
-/// the latter because it would invalidate the running chart.
+use crate::song::SongData;
+
+/// Shared overlay state for the options window. It can be opened from the menu
+/// or from the pause screen; playback rate is disabled in the latter because it
+/// would invalidate the running song.
 #[derive(Resource, Default)]
 pub struct SettingsPanel {
   pub open: bool,
@@ -12,18 +14,38 @@ pub struct SettingsPanel {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PreviewSection {
+  /// Channel merging, lane counts and the gain / gate bands.
+  Analysis,
   #[default]
   Interface,
   Background,
   Lanes,
-  Notes,
   Display,
   /// Hit effects, hit sounds and the per-lane test buttons.
   Feedback,
 }
 
 impl PreviewSection {
-  pub const ALL: [(Self, &'static str); 6] = [(Self::Interface, "界面"), (Self::Background, "背景"), (Self::Lanes, "音符列"), (Self::Notes, "音符"), (Self::Display, "游玩显示"), (Self::Feedback, "打击效果")];
+  pub const ALL: [(Self, &'static str); 6] = [(Self::Analysis, "分析"), (Self::Interface, "界面"), (Self::Background, "背景"), (Self::Lanes, "音符列"), (Self::Display, "游玩显示"), (Self::Feedback, "打击效果")];
+}
+
+/// The "chart info" page holding one song's name, media path, saved chart
+/// presets and play history. It is opened from the menu or from a row of the
+/// "switch chart" overlay, so its target song does not have to be the loaded
+/// one.
+#[derive(Resource, Default)]
+pub struct ChartInfoPanel {
+  pub open: bool,
+  /// Content hash whose data is shown; `None` when no song is loaded.
+  pub target: Option<u64>,
+  /// Editable copy of the target song's data.
+  pub song: SongData,
+  /// Name typed into the "save chart preset" field.
+  pub chart_name_input: String,
+  /// Editable media path stored in the matching recent-file entry.
+  pub path_input: String,
+  /// Set while the "clear history" button waits for a second click.
+  pub confirm_clear_history: bool,
 }
 
 /// State of the dedicated appearance / preview page. Like [`SettingsPanel`] it
@@ -42,15 +64,15 @@ pub struct PreviewPanel {
   pub auto_test: bool,
 }
 
-/// The "past charts" overlay, opened from the menu and the detailed settings.
+/// The "past charts" overlay, opened from the menu and the chart info page.
 /// It lists previously opened media files and lets one be re-opened by path.
 #[derive(Resource, Default)]
 pub struct RecentPanel {
   pub open: bool,
   /// Index into [`AppData::recent`] whose metadata is shown.
   pub selected: Option<usize>,
-  /// Editable path used by the panel's "open" button.
-  pub path_input: String,
+  /// Row waiting for the second click that deletes its chart data.
+  pub confirm_delete: Option<usize>,
   /// Missing-file / load error shown inside the panel.
   pub error: Option<String>,
 }

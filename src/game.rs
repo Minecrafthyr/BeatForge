@@ -431,6 +431,7 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
   let params = &data.params;
   let duration = media.duration();
   let output_volume = params.output_volume(if params.auto_volume { media.balance_gain } else { 1.0 });
+  let song_name = data.song_name().to_owned();
   commands.insert_resource(Gameplay {
     appearance: data.appearance.clone(),
     time: -COUNTDOWN,
@@ -453,7 +454,7 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
     restart_pending: false,
     hit_volume: (params.playback_volume() * 0.45).clamp(0.0, 1.0),
     output_volume,
-    title: media.info.title.clone(),
+    title: song_name,
     difficulty: params.difficulty,
     key_mode: params.key_mode,
     resuming: false,

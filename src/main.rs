@@ -37,6 +37,7 @@ fn main() {
     .init_resource::<app::ConfigSync>()
     .init_resource::<app::FpsCounter>()
     .init_resource::<app::SettingsPanel>()
+    .init_resource::<app::ChartInfoPanel>()
     .init_resource::<app::PreviewPanel>()
     .init_resource::<app::BackgroundState>()
     .init_resource::<app::ScreenInfo>()

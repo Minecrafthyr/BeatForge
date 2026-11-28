@@ -7,19 +7,20 @@ use bevy_egui::{EguiContexts, egui};
 use super::style::*;
 use super::tips::*;
 use super::widgets::*;
-use crate::app::{AppData, FilePicker, PreviewPanel, RecentPanel, Screen, SettingsPanel};
+use crate::app::{AppData, ChartInfoPanel, FilePicker, PreviewPanel, RecentPanel, Screen, SettingsPanel};
 use crate::chart::Chart;
 use crate::difficulty;
 use crate::tuning::Field;
 
-pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, mut recent: ResMut<RecentPanel>, windows: Query<&Window, With<PrimaryWindow>>, config: Option<Res<crate::app::ConfigSync>>) {
-  if settings.open || preview.open {
+pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, mut recent: ResMut<RecentPanel>, mut chart_info: ResMut<ChartInfoPanel>, windows: Query<&Window, With<PrimaryWindow>>, config: Option<Res<crate::app::ConfigSync>>) {
+  if settings.open || preview.open || chart_info.open {
     return;
   }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   menu_zoom(ctx, &windows);
   apply_contrast_style(ctx, &data.appearance);
   let data = &mut *data;
+  let song_name = data.song_name().to_owned();
   let mut regenerate = false;
 
   egui::Window::new("beatforge-menu").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(980.0, 724.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
@@ -62,7 +63,7 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
       heading(left, "媒体");
       card(&data.appearance).show(left, |ui| {
         if let Some(media) = &data.media {
-          clipped_label(ui, &media.info.title, egui::RichText::new(&media.info.title).size(15.0).strong().color(TEXT), ui.available_width());
+          clipped_label(ui, &song_name, egui::RichText::new(&song_name).size(15.0).strong().color(TEXT), ui.available_width());
           let mut meta = String::new();
           format_time_into(media.duration(), &mut meta);
           _ = write!(meta, "  ·  {}", format_channels(media.info.audio_channels));
@@ -77,22 +78,28 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
           hint(ui, &data.status);
         } else {
           ui.horizontal(|ui| {
-            let browse = ui.button("浏览文件…");
-            explain(&browse, &TIP_MEDIA);
-            if browse.clicked() {
-              picker.open();
-            }
             let demo = ui.button("内置演示");
             explain(&demo, &TIP_MEDIA);
             if demo.clicked() {
               data.begin_demo();
             }
-            let recent_button = ui.button("过去谱面…");
+            let browse = ui.button("浏览文件…");
+            explain(&browse, &TIP_MEDIA);
+            if browse.clicked() {
+              picker.open();
+            }
+            let recent_button = ui.button("切换谱面…");
             explain(&recent_button, &TIP_RECENT);
             if recent_button.clicked() {
               open_recent_panel(&mut recent, data);
             }
+            let chart_info_button = ui.button("谱面信息…");
+            explain(&chart_info_button, &TIP_CHART_INFO);
+            if chart_info_button.clicked() {
+              open_chart_info(&mut chart_info, data, data.song_hash);
+            }
           });
+          ui.add_space(4.0);
         }
         if let Some(error) = &data.error {
           ui.label(egui::RichText::new(error).size(11.5).color(DANGER));
@@ -103,43 +110,24 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
       });
       left.add_space(6.0);
 
-      heading(left, "手动调整");
-      card(&data.appearance).show(left, |ui| {
-        let response = ui.add(egui::Slider::new(&mut data.params.rate, 0.5..=2.0).text("倍速").fixed_decimals(2));
-        explain(&response, &TIP_RATE);
-        manual_on_change(data, Field::Rate, &response);
-        let response = ui.add(egui::Slider::new(&mut data.params.leniency_mult, 0.5..=2.0).text("宽容度倍率").fixed_decimals(2));
-        explain(&response, &TIP_LENIENCY_MULT);
-        manual_on_change(data, Field::LeniencyMult, &response);
-        let response = ui.add(egui::Slider::new(&mut data.params.note_speed_mult, 0.5..=2.0).text("音符流速倍率").fixed_decimals(2));
-        explain(&response, &TIP_NOTE_SPEED_MULT);
-        manual_on_change(data, Field::NoteSpeedMult, &response);
-        let response = ui.add(egui::Slider::new(&mut data.params.note_size_mult, 0.5..=2.0).text("音符大小倍率").fixed_decimals(2));
-        explain(&response, &TIP_NOTE_SIZE);
-        manual_on_change(data, Field::NoteSizeMult, &response);
-        let response = ui.add(egui::Slider::new(&mut data.params.hit_offset_ms, -200.0..=200.0).text("命中偏移").suffix(" ms").fixed_decimals(0));
-        explain(&response, &TIP_HIT_OFFSET);
-        manual_on_change(data, Field::HitOffset, &response);
-        let windows = data.params.windows();
-        hint(ui, format!("判定 ±{:.0} / {:.0} / {:.0} ms   流速 {:.0} px/s", windows.perfect * 1000.0, windows.good * 1000.0, windows.normal * 1000.0, data.params.effective_note_speed()));
-      });
-      left.add_space(4.0);
+      heading(left, "玩法");
+      card(&data.appearance).show(left, |ui| play_options_ui(ui, data));
+      left.add_space(6.0);
 
       let can_preview = data.media.is_some() && data.chart.as_ref().is_some_and(|chart| !chart.notes.is_empty()) && !data.is_loading();
       left.horizontal(|ui| {
-        let width = ((ui.available_width() - 8.0) * 0.5).max(80.0);
-        if ui.add_sized([width, 28.0], egui::Button::new(egui::RichText::new("详细设置…").size(12.5))).clicked() {
+        if ui.button(egui::RichText::new("选项…").size(14.0)).clicked() {
           settings.open = true;
           settings.from_pause = false;
           settings.confirm_reset = false;
         }
-        let preview_button = egui::Button::new(egui::RichText::new("外观与预览…").size(12.5).strong().color(ACCENT));
-        let response = ui.add_enabled(can_preview, preview_button).on_hover_text(if can_preview { "用当前曲目自动演示，实际游戏渲染；修改立即生效且不记录成绩。" } else { "载入音乐后即可预览" });
-        if response.clicked() {
-          open_preview(&mut preview, false);
-          data.ensure_chart();
-          next.set(Screen::Game);
-        }
+        ui.add_enabled_ui(can_preview, |ui| {
+          if ui.button(egui::RichText::new("外观与预览…").size(14.0).strong().color(ACCENT)).on_hover_text(if can_preview { "用当前曲目自动演示，实际游戏渲染；修改立即生效且不记录成绩。" } else { "载入音乐后即可预览" }).clicked() {
+            open_preview(&mut preview, false);
+            data.ensure_chart();
+            next.set(Screen::Game);
+          }
+        });
       });
       left.add_space(4.0);
 
@@ -151,7 +139,7 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
           if let Some(media) = &data.media {
             ui.horizontal(|ui| {
               let width = (ui.available_width() - 62.0).max(80.0);
-              clipped_label(ui, &media.info.title, egui::RichText::new(&media.info.title).size(14.0).strong(), width);
+              clipped_label(ui, &song_name, egui::RichText::new(&song_name).size(14.0).strong(), width);
               ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut time = String::new();
                 format_time_into(media.duration(), &mut time);
@@ -169,17 +157,6 @@ pub fn menu_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Re
             let response = ui.checkbox(&mut data.params.auto_volume, label);
             explain(&response, &TIP_AUTO_VOLUME);
             manual_on_change(data, Field::AutoVolume, &response);
-          });
-          ui.horizontal_wrapped(|ui| {
-            let response = ui.checkbox(&mut data.params.autoplay, "自动演示");
-            explain(&response, &TIP_AUTOPLAY);
-            manual_on_change(data, Field::Autoplay, &response);
-            let response = ui.checkbox(&mut data.params.loop_song, "单曲循环");
-            explain(&response, &TIP_LOOP_SONG);
-            manual_on_change(data, Field::LoopSong, &response);
-            let response = ui.checkbox(&mut data.params.background_pause, "后台暂停");
-            explain(&response, &TIP_BACKGROUND_PAUSE);
-            manual_on_change(data, Field::BackgroundPause, &response);
           });
         });
         ui.add_space(6.0);

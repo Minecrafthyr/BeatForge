@@ -1,10 +1,10 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use itertools::Itertools as _;
 
 use super::style::*;
 use super::tips::*;
-use crate::app::{AppData, RESULT_LOOP_DELAY, RecentPanel, Screen};
+use super::widgets::open_chart_info;
+use crate::app::{AppData, ChartInfoPanel, RESULT_LOOP_DELAY, RecentPanel, Screen};
 use crate::tuning::Field;
 
 pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
@@ -117,8 +117,8 @@ fn result_row(ui: &mut egui::Ui, label: &str, value: String, color: egui::Color3
 }
 
 /// Overlay listing previously opened files. Entered from either the menu or
-/// the detailed settings, so it is drawn after both of them.
-pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>) {
+/// the chart info page, so it is drawn after both of them.
+pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>, mut chart_info: ResMut<ChartInfoPanel>) {
   if !panel.open {
     return;
   }
@@ -127,15 +127,19 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   let entries = &data.recent;
   let current_hash = data.song_hash;
   let selected = panel.selected.filter(|&index| index < entries.len());
+  let pending_delete = panel.confirm_delete.filter(|&index| index < entries.len());
   let mut close = false;
   let mut select = None;
   let mut open_path = None;
+  let mut details = None;
   let mut remove = None;
+  let mut delete_chart = None;
+  let mut cancel_delete = false;
 
   let modal = egui::Modal::new(egui::Id::new("beatforge-recent")).frame(modal_frame(&data.appearance)).show(ctx, |ui| {
     ui.set_width(720.0);
     ui.horizontal(|ui| {
-      ui.label(egui::RichText::new("过去谱面").size(22.0).strong().color(ACCENT));
+      ui.label(egui::RichText::new("切换谱面").size(22.0).strong().color(ACCENT));
       ui.label(egui::RichText::new("按最近打开时间排序；选择一条记录即可切换曲目。").size(11.5).color(MUTED));
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui.button("关闭").clicked() {
@@ -156,7 +160,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
         for (index, entry) in entries.iter().enumerate() {
           let is_selected = selected == Some(index);
           ui.horizontal(|ui| {
-            let title_width = (ui.available_width() - 300.0).max(120.0);
+            let title_width = (ui.available_width() - 340.0).max(120.0);
             let title = ui
               .scope(|ui| {
                 ui.set_max_width(title_width);
@@ -173,6 +177,12 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
             entry.when_into(&mut when);
             ui.label(egui::RichText::new(&when).size(10.0).color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+              if ui.small_button("删除").clicked() {
+                panel.confirm_delete = Some(index);
+              }
+              if ui.small_button("详情").clicked() {
+                details = Some(index);
+              }
               if ui.small_button("打开").clicked() {
                 select = Some(index);
                 open_path = Some(entry.path.clone());
@@ -182,6 +192,17 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
           let missing = !std::path::Path::new(&entry.path).is_file();
           let path_width = ui.available_width().max(80.0);
           clipped_label(ui, &entry.path, egui::RichText::new(&entry.path).size(10.5).color(if missing { DANGER } else { MUTED }), path_width);
+          if pending_delete == Some(index) {
+            ui.horizontal(|ui| {
+              ui.label(egui::RichText::new(format!("删除《{}》的全部谱面设置与游玩历史？此操作不可撤销。", entry.title)).size(11.5).color(DANGER));
+              if ui.small_button("确认删除").clicked() {
+                delete_chart = Some(index);
+              }
+              if ui.small_button("取消").clicked() {
+                cancel_delete = true;
+              }
+            });
+          }
           if index + 1 < entries.len() {
             ui.add_space(2.0);
           }
@@ -213,46 +234,58 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
         hint(ui, names);
       }
     } else {
-      hint(ui, "选择一条记录查看它的谱面设置与游玩记录，或直接在下方输入路径。");
+      hint(ui, "选择一条记录查看它的谱面设置与游玩记录。");
     }
 
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("文件路径（可手动修改）").size(11.5).color(MUTED));
-    let path_response = ui.add(egui::TextEdit::singleline(&mut panel.path_input).desired_width(f32::INFINITY).hint_text("音频或视频的完整路径"));
-    if path_response.changed() {
-      panel.error = None;
-    }
     ui.horizontal(|ui| {
-      let open = egui::Button::new(egui::RichText::new("打开").size(13.0).strong().color(egui::Color32::from_rgb(7, 15, 22))).fill(ACCENT);
-      if ui.add(open).clicked() {
-        open_path = Some(panel.path_input.clone());
-      }
-      let remove_button = ui.add_enabled(selected.is_some(), egui::Button::new("移除记录"));
+      let remove_button = ui.add_enabled(selected.is_some(), egui::Button::new("仅移除记录"));
       if remove_button.clicked() {
         remove = selected;
       }
-      hint(ui, "打开失败会保留当前曲目与页面。");
+      hint(ui, "“删除”会移除磁盘上的谱面资料；“仅移除记录”只从列表隐藏。");
     });
     if let Some(error) = &panel.error {
       ui.label(egui::RichText::new(error).size(11.5).color(DANGER));
     }
   });
 
-  if let Some(index) = select
-    && let Some(entry) = data.recent.get(index)
-  {
+  if let Some(index) = select {
     panel.selected = Some(index);
-    panel.path_input = entry.path.clone();
     panel.error = None;
+  }
+  if let Some(index) = delete_chart {
+    let deleted_hash = data.recent.get(index).map(|entry| entry.hash);
+    match data.delete_recent_chart(index) {
+    Ok(()) => {
+      panel.confirm_delete = None;
+      panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
+      panel.error = None;
+      if chart_info.target == deleted_hash {
+        chart_info.open = false;
+      }
+    }
+    Err(error) => {
+      panel.confirm_delete = None;
+      panel.error = Some(error);
+    }
+    }
+  } else if cancel_delete {
+    panel.confirm_delete = None;
   }
   if let Some(index) = remove {
     data.remove_recent(index);
     panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
-    panel.path_input = panel.selected.and_then(|index| data.recent.get(index)).map_or_else(String::new, |entry| entry.path.clone());
     panel.error = None;
   }
-  if let Some(path) = open_path {
-    panel.path_input.clone_from(&path);
+  if let Some(index) = details
+    && let Some(entry) = data.recent.get(index)
+  {
+    let hash = entry.hash;
+    panel.selected = Some(index);
+    panel.open = false;
+    open_chart_info(&mut chart_info, &data, Some(hash));
+  } else if let Some(path) = open_path {
     match data.open_recent(&path) {
     Ok(()) => {
       panel.open = false;

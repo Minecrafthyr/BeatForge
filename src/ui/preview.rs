@@ -9,8 +9,9 @@ use super::widgets::*;
 use crate::app::{AppData, Appearance, BackgroundFit, FilePicker, HitEffect, LaneColorSet, LaneStyle, PreviewPanel, PreviewSection, Screen, ScreenInfo, TextContrast, VideoResolution};
 use crate::audio::AudioEngine;
 use crate::chart::NoteKind;
+use crate::config::{BandGain, BandGate};
 use crate::game::Gameplay;
-use crate::tuning::Field;
+use crate::tuning::{Field, Origin};
 use crate::{background, input};
 
 const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
@@ -179,10 +180,10 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
         });
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| match panel.section {
+        PreviewSection::Analysis => analysis_tab(ui, &mut data, panel.from_pause),
         PreviewSection::Interface => interface_tab(ui, &mut data),
         PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message, screen_info.max_edge),
         PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
-        PreviewSection::Notes => notes_tab(ui, &mut data),
         PreviewSection::Display => display_tab(ui, &mut data),
         PreviewSection::Feedback => feedback_tab(ui, &mut data, &mut tests, &mut listen_sound),
         });
@@ -227,6 +228,135 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
   ctx.request_repaint();
 }
 
+fn analysis_tab(ui: &mut egui::Ui, data: &mut AppData, from_pause: bool) {
+  heading(ui, "分析");
+  if from_pause {
+    hint(ui, "暂停中无法调整分析选项；返回后可继续游玩。");
+  }
+  ui.add_enabled_ui(!from_pause, |ui| {
+    ui.horizontal(|ui| {
+      source_chip(ui, data, Field::MergeChannels);
+      label_tip(ui, "声道合并", &TIP_CHANNELS);
+      let max = data.max_source_channels();
+      let response = ui.add(egui::DragValue::new(&mut data.params.merge_channels).range(1..=max).speed(0.1));
+      explain(&response, &TIP_CHANNELS);
+      if response.changed() {
+        data.mark_manual(Field::MergeChannels);
+      }
+    });
+    ui.horizontal(|ui| {
+      source_chip(ui, data, Field::LanesPerChannel);
+      label_tip(ui, "每声道列数", &TIP_LANES);
+      let response = ui.add(egui::DragValue::new(&mut data.params.lanes_per_channel).range(1..=4).speed(0.1));
+      explain(&response, &TIP_LANES);
+      if response.changed() {
+        data.mark_manual(Field::LanesPerChannel);
+      }
+    });
+    hint(ui, format!("实际 {} 列，每声道 {} 列（总上限 8）", data.params.total_lanes(), data.params.effective_lanes_per_channel()));
+    ui.add_space(4.0);
+
+    let mut gain_changed = false;
+    ui.horizontal(|ui| {
+      source_chip(ui, data, Field::GainBands);
+      label_tip(ui, "倍率频段", &TIP_GAIN_BANDS);
+      let response = ui.button("恢复默认频段");
+      explain(&response, &TIP_GAIN_BANDS);
+      if response.clicked() {
+        data.params.gain_bands.clone_from(&data.layers.default_chart.params.gain_bands);
+        data.params.gate_bands.clone_from(&data.layers.default_chart.params.gate_bands);
+        data.origins.insert(Field::GainBands, Origin::DefaultChart);
+        data.origins.insert(Field::GateBands, Origin::DefaultChart);
+        data.dirty = true;
+      }
+    });
+    let mut remove_gain = None;
+    for (index, band) in data.params.gain_bands.iter_mut().enumerate() {
+      ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
+        let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        ui.label("–");
+        let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        ui.label("Hz  ×");
+        let response = ui.add(egui::DragValue::new(&mut band.gain).range(0.0..=2.0).speed(0.01).fixed_decimals(2));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        if ui.small_button("×").clicked() {
+          remove_gain = Some(index);
+        }
+      });
+      let before = band.range.clone();
+      normalize_range(&mut band.range);
+      if before != band.range {
+        gain_changed = true;
+      }
+    }
+    if let Some(index) = remove_gain {
+      data.params.gain_bands.remove(index);
+      gain_changed = true;
+    }
+    let response = ui.small_button("+ 倍率频段");
+    explain(&response, &TIP_GAIN_BANDS);
+    if response.clicked() {
+      data.params.gain_bands.push(BandGain::new(4000.0, 8000.0, 0.8));
+      gain_changed = true;
+    }
+    if gain_changed {
+      data.mark_manual(Field::GainBands);
+    }
+    ui.add_space(6.0);
+
+    let mut gate_changed = false;
+    ui.horizontal(|ui| {
+      source_chip(ui, data, Field::GateBands);
+      label_tip(ui, "阈值频段", &TIP_GATE_BANDS);
+    });
+    let mut remove_gate = None;
+    for (index, band) in data.params.gate_bands.iter_mut().enumerate() {
+      ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
+        let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        ui.label("–");
+        let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        ui.label("Hz  ≥");
+        let response = ui.add(egui::DragValue::new(&mut band.threshold).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        if ui.small_button("×").clicked() {
+          remove_gate = Some(index);
+        }
+      });
+      let before = band.range.clone();
+      normalize_range(&mut band.range);
+      if before != band.range {
+        gate_changed = true;
+      }
+    }
+    if let Some(index) = remove_gate {
+      data.params.gate_bands.remove(index);
+      gate_changed = true;
+    }
+    let response = ui.small_button("+ 阈值频段");
+    explain(&response, &TIP_GATE_BANDS);
+    if response.clicked() {
+      data.params.gate_bands.push(BandGate::new(4000.0, 8000.0, 0.5));
+      gate_changed = true;
+    }
+    if gate_changed {
+      data.mark_manual(Field::GateBands);
+    }
+    hint(ui, "分析选项会改变谱面生成；离开本页后自动重新生成谱面。");
+  });
+}
+
 fn interface_tab(ui: &mut egui::Ui, data: &mut AppData) {
   heading(ui, "界面");
   ui.horizontal(|ui| {
@@ -261,7 +391,7 @@ fn interface_tab(ui: &mut egui::Ui, data: &mut AppData) {
     explain(&response, &TIP_TEXT_BG_ALPHA);
     manual_on_change(data, Field::TextBgAlpha, &response);
   });
-  hint(ui, "面板与文字对比度会立即作用于本页、菜单、详细设置与游玩 HUD。");
+  hint(ui, "面板与文字对比度会立即作用于本页、菜单、选项与游玩 HUD。");
 }
 
 fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, message: Option<&str>, screen_edge: u32) {
@@ -345,37 +475,14 @@ fn lanes_tab(ui: &mut egui::Ui, data: &mut AppData, panel: &mut PreviewPanel) {
     manual_on_change(data, Field::LaneAlpha, &response);
   });
   lane_color_editor(ui, data, ColorKind::Background);
-  lane_color_editor(ui, data, ColorKind::Note);
   lane_color_editor(ui, data, ColorKind::Key);
-  hint(ui, "这里设置每列的基础颜色；音符类型颜色在“音符”页里设置，类型颜色未指定时使用这里的音符列颜色。");
-
+  lane_color_editor(ui, data, ColorKind::Note);
   section_separator(ui);
-  ui.horizontal(|ui| {
-    source_chip(ui, data, Field::LaneKeys);
-    label_tip(ui, "关联键位", &TIP_LANE_KEY);
-  });
-  for lane in 0..lanes {
-    ui.horizontal(|ui| {
-      ui.label(egui::RichText::new(format!("列 {}", lane + 1)).size(12.0).color(MUTED));
-      let label = if panel.listening == Some(lane) { "按键…" } else { data.appearance.lane_key_label(lane, lanes) };
-      let response = ui.add(egui::Button::new(label).min_size(egui::vec2(74.0, 20.0)));
-      explain(&response, &TIP_LANE_KEY);
-      if response.clicked() {
-        panel.listening = Some(lane);
-      }
-      if data.appearance.lane_keys.get(lane).is_some_and(|name| !name.is_empty()) && ui.small_button("×").on_hover_text("恢复该列默认键位").clicked() {
-        data.appearance.clear_lane_key(lane);
-        data.mark_manual(Field::LaneKeys);
-      }
-    });
-  }
-  if let Some(lane) = panel.listening {
-    hint(ui, format!("正在绑定第 {} 列：按下任意受支持的键，Esc 取消。", lane + 1));
-  }
-}
-
-fn notes_tab(ui: &mut egui::Ui, data: &mut AppData) {
   heading(ui, "音符");
+  hint(ui, "每类音符可跟随列颜色、统一纯色，或逐列单独指定；逐列颜色优先于列的基础音符颜色。");
+  note_kind_color_editor(ui, data, NoteKind::Pass, "经过");
+  note_kind_color_editor(ui, data, NoteKind::Hit, "打击");
+  note_kind_color_editor(ui, data, NoteKind::Hold, "长按");
   ui.horizontal(|ui| {
     source_chip(ui, data, Field::NoteSpeedMult);
     let response = ui.add(egui::Slider::new(&mut data.params.note_speed_mult, 0.5..=2.0).text("音符流速倍率").fixed_decimals(2));
@@ -389,11 +496,28 @@ fn notes_tab(ui: &mut egui::Ui, data: &mut AppData) {
     manual_on_change(data, Field::NoteSizeMult, &response);
   });
   section_separator(ui);
-  heading(ui, "音符类型颜色");
-  hint(ui, "每类音符可跟随列颜色、统一纯色，或逐列单独指定；逐列颜色优先于列的基础音符颜色。");
-  note_kind_color_editor(ui, data, NoteKind::Pass, "经过");
-  note_kind_color_editor(ui, data, NoteKind::Hit, "打击");
-  note_kind_color_editor(ui, data, NoteKind::Hold, "长按");
+  ui.horizontal(|ui| {
+    source_chip(ui, data, Field::LaneKeys);
+    label_tip(ui, "关联键位", &TIP_LANE_KEY);
+  });
+  ui.horizontal_wrapped(|ui| {
+    for lane in 0..lanes {
+      ui.label(egui::RichText::new(format!("列 {}", lane + 1)).size(12.0).color(MUTED));
+      let label = if panel.listening == Some(lane) { "按键…" } else { data.appearance.lane_key_label(lane, lanes) };
+      let response = ui.add(egui::Button::new(label).min_size(egui::vec2(74.0, 20.0)));
+      explain(&response, &TIP_LANE_KEY);
+      if response.clicked() {
+        panel.listening = Some(lane);
+      }
+      if data.appearance.lane_keys.get(lane).is_some_and(|name| !name.is_empty()) && ui.small_button("×").on_hover_text("恢复该列默认键位").clicked() {
+        data.appearance.clear_lane_key(lane);
+        data.mark_manual(Field::LaneKeys);
+      }
+    }
+  });
+  if let Some(lane) = panel.listening {
+    hint(ui, format!("正在绑定第 {} 列：按下任意受支持的键，Esc 取消。", lane + 1));
+  }
 }
 
 fn display_tab(ui: &mut egui::Ui, data: &mut AppData) {
@@ -428,7 +552,7 @@ fn display_tab(ui: &mut egui::Ui, data: &mut AppData) {
   section_separator(ui);
   heading(ui, "玩法");
   play_options_ui(ui, data);
-  hint(ui, "以上选项也会在菜单与“详细设置 → 玩法”中出现，并随时保存。");
+  hint(ui, "以上选项也会在开始界面的“玩法”中出现，并随时保存。");
 }
 
 fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, listen_sound: &mut bool) {
@@ -526,8 +650,6 @@ fn lane_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: ColorKind) {
             kind.get(&mut data.appearance).clear_override(lane);
             changed = true;
           }
-        } else {
-          ui.label(egui::RichText::new(format!("{}", lane + 1)).size(10.0).color(MUTED));
         }
       }
     });
@@ -590,8 +712,6 @@ fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind,
             data.appearance.note_kind_colors_mut(kind).clear_override(lane);
             changed = true;
           }
-        } else {
-          ui.label(egui::RichText::new(format!("{}", lane + 1)).size(10.0).color(MUTED));
         }
       }
     });
@@ -599,4 +719,9 @@ fn note_kind_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: NoteKind,
   if changed {
     data.mark_manual(field);
   }
+}
+
+fn normalize_range(range: &mut std::ops::Range<f32>) {
+  range.start = range.start.clamp(20.0, 21_900.0);
+  range.end = range.end.clamp(range.start + 1.0, 22_000.0);
 }
