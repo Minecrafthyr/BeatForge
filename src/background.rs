@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -35,6 +35,9 @@ const FALLBACK_AREA: Vec2 = Vec2::new(1280.0, 800.0);
 const CUSTOM_WIDTH: u32 = 1280;
 const CUSTOM_HEIGHT: u32 = 720;
 const CUSTOM_FPS: f32 = 30.0;
+/// Frames the wallpaper decoder may buffer. A wallpaper only needs the newest
+/// frame, so keeping the queue shallow saves one full RGBA frame per slot.
+const FRAME_QUEUE: usize = 2;
 
 #[derive(Component)]
 pub struct DefaultBackground;
@@ -81,7 +84,6 @@ pub fn contain_size(area: Vec2, aspect: f32) -> Vec2 {
   if area.x / area.y.max(0.01) > aspect { Vec2::new(area.y * aspect, area.y) } else { Vec2::new(area.x, area.x / aspect) }
 }
 
-/// Applies the configured "铺满 / 完整显示" fit mode.
 pub fn fit_size(area: Vec2, aspect: f32, fit: BackgroundFit) -> Vec2 {
   match fit {
   BackgroundFit::Cover => cover_size(area, aspect),
@@ -135,8 +137,8 @@ struct ActiveBackground {
 
 impl Drop for ActiveBackground {
   fn drop(&mut self) {
-    let _ = self.child.kill();
-    let _ = self.child.wait();
+    _ = self.child.kill();
+    _ = self.child.wait();
   }
 }
 
@@ -178,7 +180,9 @@ impl CustomBackground {
       self.message = Some(format!("无法打开背景：{}", path.display()));
       return;
     };
-    let texture = images.add(Image::new(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (size.width * size.height * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    // The first decoded frame fills this texture; allocating a zeroed frame
+    // here would only double the startup memory for a large wallpaper.
+    let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
     self.active = Some(ActiveBackground { child, frames, texture, sprite, size, next_index: 0, visible: false });
     self.elapsed = 0.0;
@@ -239,6 +243,17 @@ pub fn update_custom_background(time: Res<Time>, background: Res<BackgroundState
   if background.inactive {
     return;
   }
+  // A song video covers the custom wallpaper completely (it is drawn above it)
+  // and runs its own ffmpeg decoder. Stop the hidden wallpaper decoder instead
+  // of letting both decoders queue full-resolution frames; the requested path
+  // is remembered implicitly by restarting once the video is gone.
+  if video.playing() {
+    if custom.requested.is_some() {
+      custom.stop(&mut commands);
+      custom.requested = None;
+    }
+    return;
+  }
   let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
   let requested = {
     let path = data.appearance.background_path.trim();
@@ -270,7 +285,7 @@ fn spawn_ffmpeg(path: &Path, size: VideoSize) -> Option<(Child, Receiver<Vec<u8>
   }
   let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
   let mut stdout = child.stdout.take()?;
-  let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(6);
+  let (tx, rx) = sync_channel(FRAME_QUEUE);
   let frame_bytes = (size.width * size.height * 4) as usize;
   std::thread::Builder::new()
     .name("background-frames".into())

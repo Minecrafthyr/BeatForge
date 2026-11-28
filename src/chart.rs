@@ -160,12 +160,12 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let grid = beat::detect(&beat::envelope(&merged.flux, merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
   chart.bpm = grid.bpm;
   let frequency = content_range(analysis);
-  let loudness_reference = percentile(&merged.rms, 0.90).max(1e-4);
+  let loudness_reference = percentile(merged.rms.iter().copied(), 0.90).max(1e-4);
   let loudness_window = (0.22 / analysis.hop_seconds).round().max(1.0) as usize;
   let mut candidates = Vec::new();
   for channel in 0..target {
     let scores = channel_scores(analysis, &merged, channel, params);
-    let reference = percentile(&scores, 0.95);
+    let reference = percentile(scores.iter().copied(), 0.95);
     if reference < 1e-4 {
       continue;
     }
@@ -223,15 +223,15 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let selected_strengths: Vec<f32> = selected.iter().map(|candidate| candidate.strength).collect();
   // Easier charts can lean on pass notes; harder charts reserve more peaks for hits.
   let pass_share = (0.48 - 0.02 * (params.difficulty.saturating_sub(1)) as f32).clamp(0.28, 0.48);
-  let small_cut = percentile(&selected_strengths, pass_share);
-  let high_cut = percentile(&selected_strengths, 0.58);
+  let small_cut = percentile(selected_strengths.iter().copied(), pass_share);
+  let high_cut = percentile(selected_strengths, 0.58);
   // Rank every candidate pitch once, so a repeated melody keeps the same lane
   // instead of drifting with the local selection.
   let mut pitch_ranks: Vec<f32> = candidates.iter().map(|candidate| candidate.centroid).collect();
   pitch_ranks.sort_by(f32::total_cmp);
   let mut sustain_levels: Vec<f32> = candidates.iter().map(|candidate| candidate.before_loudness.max(candidate.after_loudness)).collect();
   sustain_levels.sort_by(f32::total_cmp);
-  let sustain_reference = percentile(&sustain_levels, 0.72).max(1e-3);
+  let sustain_reference = percentile(sustain_levels, 0.72).max(1e-3);
   let sustain_cut = sustain_reference * (1.0 - (params.hold_ratio - 0.14) * 0.5).clamp(0.68, 1.0);
   let mut lane_free = vec![f32::NEG_INFINITY; lane_count];
   let mut roll = 0x9E37_79B9_7F4A_7C15u64;
@@ -342,8 +342,8 @@ fn lane_for(centroid: f32, frequency: &Range<f32>, lanes: usize) -> usize {
 
 fn choose_lane(preferred: usize, lanes: usize, time: f32, lane_free: &[f32], roll: &mut u64) -> Option<usize> {
   let mut best: Option<(usize, f32)> = None;
-  for lane in 0..lanes {
-    if lane_free[lane] > time + 0.002 {
+  for (lane, free_at) in lane_free.iter().enumerate().take(lanes) {
+    if *free_at > time + 0.002 {
       continue;
     }
     let distance = preferred.abs_diff(lane) as f32;
@@ -426,10 +426,10 @@ fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: 
     if range.is_empty() {
       continue;
     }
-    for frame in 0..frames {
+    for (frame, weight) in weighted.iter_mut().enumerate().take(frames) {
       let row = base + frame * N_BANDS;
       let sum: f32 = merged.flux[row + range.start..row + range.end].iter().sum();
-      weighted[frame] += sum / range.len() as f32 * gain_band.gain;
+      *weight += sum / range.len() as f32 * gain_band.gain;
     }
   }
   if params.gate_bands.is_empty() {

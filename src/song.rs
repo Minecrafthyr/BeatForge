@@ -86,7 +86,6 @@ fn write_song(path: &Path, data: &SongData) -> Result<(), String> {
   std::fs::rename(&temporary, path).map_err(|error| format!("无法保存 {}：{error}", path.display()))
 }
 
-/// Everything persisted for one song.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SongData {
@@ -100,7 +99,6 @@ impl SongData {
   pub fn best(&self) -> Option<&PlayRecord> { self.history.iter().max_by(|a, b| a.score.cmp(&b.score).then(a.accuracy.total_cmp(&b.accuracy))) }
 }
 
-/// A reusable, named chart configuration saved for one song.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChartSetting {
@@ -234,11 +232,10 @@ impl ChartSetting {
   /// Writes [`ChartSetting::summary`] into an existing buffer.
   pub fn summary_into(&self, out: &mut String) {
     out.clear();
-    let _ = write!(out, "难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len());
+    _ = write!(out, "难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len());
   }
 }
 
-/// One finished play, shown in the compact history list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayRecord {
@@ -448,7 +445,7 @@ mod tests {
     data.record_result(&play);
     assert_eq!(data.song.history.len(), 2, "a manual run is still recorded");
     assert_eq!(read_song(&path).history.len(), 2);
-    let _ = std::fs::remove_file(&path);
+    _ = std::fs::remove_file(&path);
   }
 
   #[test]
@@ -516,7 +513,7 @@ mod tests {
     let decoded = read_song(&path);
     assert_eq!(decoded.charts[0].name, "磁盘测试");
     assert_eq!(decoded.history[0].score, 4321);
-    let _ = std::fs::remove_file(&path);
+    _ = std::fs::remove_file(&path);
   }
 
   #[test]

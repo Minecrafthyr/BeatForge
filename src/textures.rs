@@ -24,19 +24,48 @@ pub struct Textures {
   pub background: Handle<Image>,
 }
 
-#[derive(Resource, Clone)]
+/// Text2d faces used by the gameplay HUD. The menus draw with egui, so the
+/// 16 MB CJK face is only loaded when a game actually needs it.
+#[derive(Resource, Default)]
 pub struct UiFont {
+  stack: Option<FontSource>,
+}
+
+impl UiFont {
   /// Full CJK primary face followed by a broad symbol fallback.
-  pub stack: FontSource,
+  pub fn stack(&self) -> &FontSource { self.stack.as_ref().expect("gameplay font requested before it was loaded") }
+
+  pub fn load(&mut self, assets: &AssetServer) {
+    if self.stack.is_some() {
+      return;
+    }
+    let cjk = assets.load("fonts/NotoSansCJKsc-Regular.otf");
+    let symbols = assets.load("fonts/NotoSansSymbols2-Regular.ttf");
+    self.stack = Some(FontSource::list([FontSource::Handle(cjk), FontSource::Handle(symbols)]));
+  }
 }
 
 pub fn setup_assets(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>) {
   let textures = Textures { pass: images.add(note_glyph(NOTE_SIZE)), hit: images.add(hit_disc(HIT_SIZE)), cap: images.add(hold_cap(HIT_SIZE)), glow: images.add(radial_glow(GLOW_SIZE)), ring: images.add(expanding_ring(RING_SIZE)), background: assets.load("backgrounds/default.jpg") };
-  let cjk = assets.load("fonts/NotoSansCJKsc-Regular.otf");
-  let symbols = assets.load("fonts/NotoSansSymbols2-Regular.ttf");
-  let stack = FontSource::list([FontSource::Handle(cjk), FontSource::Handle(symbols)]);
   commands.insert_resource(textures);
-  commands.insert_resource(UiFont { stack });
+  commands.insert_resource(UiFont::default());
+}
+
+/// Releases the CPU copy of the bundled background once it has been uploaded.
+/// The JPEG is decoded to a full-window RGBA buffer; keeping that buffer for the
+/// whole session costs several megabytes for an image that never changes.
+pub fn release_background_cpu_data(mut images: ResMut<Assets<Image>>, textures: Res<Textures>, mut released: Local<bool>) {
+  if *released {
+    return;
+  }
+  // `None` until the asset server finishes decoding; `data == None` means a
+  // previous extraction already took the pixels for the render world.
+  let Some(mut image) = images.get_mut(&textures.background) else { return };
+  if image.data.is_none() {
+    return;
+  }
+  image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+  *released = true;
 }
 
 fn image_rgba(width: u32, height: u32, mut pixel: impl FnMut(u32, u32) -> [u8; 4]) -> Image {
@@ -46,7 +75,9 @@ fn image_rgba(width: u32, height: u32, mut pixel: impl FnMut(u32, u32) -> [u8; 4
       bytes.extend_from_slice(&pixel(x, y));
     }
   }
-  Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, bytes, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD)
+  // Procedural art is uploaded once and never touched again, so the CPU copy
+  // is dropped right after extraction instead of staying resident.
+  Image::new(Extent3d { width, height, depth_or_array_layers: 1 }, TextureDimension::D2, bytes, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD)
 }
 
 fn note_glyph(size: u32) -> Image {

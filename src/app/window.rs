@@ -1,0 +1,184 @@
+use std::time::Duration;
+
+use bevy::prelude::*;
+use bevy::window::{FileDragAndDrop, Monitor, OnMonitor, PrimaryWindow, WindowOccluded};
+use bevy::winit::{UpdateMode, WinitSettings};
+
+use super::{AppData, Screen};
+
+/// Physical size of the display currently hosting the main window. Updated
+/// every frame so the "屏幕大小" decode option follows monitor changes.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ScreenInfo {
+  /// Longest physical edge of the monitor, in pixels.
+  pub max_edge: u32,
+}
+
+impl Default for ScreenInfo {
+  fn default() -> Self { Self { max_edge: 1920 } }
+}
+
+pub fn update_screen_info(windows: Query<&OnMonitor, With<PrimaryWindow>>, monitors: Query<&Monitor>, mut info: ResMut<ScreenInfo>) { info.max_edge = windows.single().ok().and_then(|on_monitor| monitors.get(on_monitor.0).ok()).map(|monitor| monitor.physical_width.max(monitor.physical_height)).filter(|edge| *edge > 1).unwrap_or(1920); }
+use crate::config::Params;
+
+/// Whether the window is currently in the background. While inactive, the main
+/// camera is switched off so no frame is rendered or presented; gameplay keeps
+/// running unless the separate "后台暂停" option pauses it.
+#[derive(Resource, Default)]
+pub struct BackgroundState {
+  pub inactive: bool,
+  /// Last occlusion flag reported by the window backend. Minimized or fully
+  /// covered windows are treated as background even when they still own focus.
+  occluded: bool,
+  /// Set for the first frame after the window becomes active again. The camera
+  /// stays off for that frame, which gives the systems that were frozen while
+  /// suspended one update to rebuild the scene; the camera is switched on for
+  /// the next frame, so the first frame the user sees is already complete.
+  resumed: bool,
+}
+
+impl BackgroundState {
+  pub fn is_background(&self) -> bool { self.inactive }
+
+  /// True on the first frame after the window returned from the background.
+  pub fn catching_up(&self) -> bool { self.resumed }
+}
+
+/// Tracks window focus / occlusion and toggles the gameplay camera. Without an
+/// active camera Bevy skips acquiring a swap-chain texture and submits no draw
+/// calls, which is the strongest rendering suspension available to a desktop
+/// Bevy app.
+pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWindow>>, mut occluded_events: MessageReader<WindowOccluded>, mut state: ResMut<BackgroundState>, mut cameras: Query<&mut Camera, With<Camera2d>>) {
+  let Ok((entity, window)) = windows.single() else { return };
+  let was_inactive = state.inactive;
+  // The marker only covers one frame: clear the previous return before looking
+  // at this frame's focus state. Doing it here (in `First`, before any UI or
+  // gameplay system) means the catch-up systems still see it later this frame,
+  // while the next frame starts from a clean slate.
+  let was_catching_up = state.catching_up();
+  state.resumed = false;
+  for event in occluded_events.read() {
+    if event.window == entity {
+      state.occluded = event.occluded;
+    }
+  }
+  // Focus is authoritative on Wayland, where the compositor does not report
+  // occlusion; X11 and some desktop WMs additionally report WindowOccluded,
+  // which also covers windows that are covered but still own focus.
+  let inactive = !window.focused || state.occluded;
+  if was_inactive == inactive {
+    // The camera is re-enabled one frame after focus returns. The focus-return
+    // frame is not presented: keeping the camera off until the following frame
+    // means the window keeps its last suspended picture for one more refresh
+    // instead of flashing a half-rebuilt UI, while every visible system has
+    // already refreshed its state for the frame that comes next.
+    if !inactive && was_catching_up {
+      for mut camera in &mut cameras {
+        camera.is_active = true;
+      }
+    }
+    return;
+  }
+  state.inactive = inactive;
+  state.resumed = !inactive;
+  let render = !inactive && !state.resumed;
+  for mut camera in &mut cameras {
+    camera.is_active = render;
+  }
+}
+
+/// Writes settings a short moment after the last change, so dragging a slider
+/// does not hammer the disk on every frame.
+#[derive(Resource, Default)]
+pub struct ConfigSync {
+  snapshot: String,
+  debounce: f32,
+  pub error: Option<String>,
+}
+
+/// Skips the settings serializer on idle frames while still letting a pending
+/// debounce finish after the last edit.
+pub fn settings_need_sync(data: Res<AppData>, sync: Res<ConfigSync>) -> bool { data.is_changed() || sync.debounce > 0.0 }
+
+pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
+  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, recent: &data.recent };
+  let Ok(encoded) = serde_json::to_string(&settings) else { return };
+  if encoded == sync.snapshot {
+    sync.debounce = 0.0;
+    return;
+  }
+  if sync.debounce <= 0.0 {
+    sync.debounce = 0.6;
+  }
+  sync.debounce -= time.delta_secs();
+  if sync.debounce > 0.0 {
+    return;
+  }
+  match crate::config::save_settings(&settings) {
+  Ok(()) => {
+    sync.snapshot = encoded;
+    sync.error = None;
+  }
+  Err(error) => sync.error = Some(error),
+  }
+}
+
+#[derive(Resource, Default)]
+pub struct FpsCounter {
+  pub smoothed: f32,
+}
+
+/// Run condition for systems that only produce visible output. In the
+/// background the whole scene is frozen (or keeps progressing with rendering
+/// skipped), so rebuilding sprites, HUD text and egui layouts is wasted work.
+/// They still run on the focus-return frame, while the camera is deliberately
+/// kept off, so the next frame that is actually presented is already complete.
+pub fn window_visible(background: Res<BackgroundState>) -> bool { !background.inactive }
+
+/// Whether the app must keep ticking while the window is in the background.
+/// An unpaused gameplay run keeps advancing (chart, audio clock, misses and
+/// restart logic), and a looping result screen needs to reach its automatic
+/// restart even without focus. Menus and paused songs are static until the
+/// window returns, so winit can sleep.
+pub fn background_progress_needed(params: &Params, screen: Screen) -> bool {
+  match screen {
+  Screen::Game => !params.background_pause,
+  // Ignore whether the result is currently populated: the loop clears it on
+  // the frame it requests the restart, and letting winit sleep between that
+  // request and the state transition would stall the next run indefinitely.
+  Screen::Result => params.loop_song,
+  Screen::Menu => false,
+  }
+}
+
+/// While the background-pause option is on, the app no longer needs the
+/// default 60 Hz unfocused tick: the song is paused and no frame is presented,
+/// so keep the winit wait long until focus (a window event) returns. With the
+/// option off the game keeps advancing at 10 Hz; the audio clock drives the
+/// chart clock, so chart timing is unaffected while the update count drops.
+pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>>, mut winit: ResMut<WinitSettings>) {
+  let needs_progress = background_progress_needed(&data.params, *screen.get());
+  let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(100)) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
+  if winit.unfocused_mode != desired {
+    winit.unfocused_mode = desired;
+  }
+}
+
+pub fn update_fps(time: Res<Time>, mut fps: ResMut<FpsCounter>) {
+  let dt = time.delta_secs();
+  if dt > 1e-6 {
+    let instant = 1.0 / dt;
+    fps.smoothed = if fps.smoothed <= 0.0 { instant } else { fps.smoothed * 0.9 + instant * 0.1 };
+  }
+}
+
+pub fn handle_drops(mut reader: MessageReader<FileDragAndDrop>, mut data: ResMut<AppData>, screen: Res<State<Screen>>) {
+  if *screen.get() != Screen::Menu {
+    return;
+  }
+  for event in reader.read() {
+    if let FileDragAndDrop::DroppedFile { path_buf, .. } = event {
+      data.begin_load(path_buf.clone());
+    }
+  }
+}

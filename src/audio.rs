@@ -7,11 +7,12 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::num::NonZero;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
-use rodio::buffer::SamplesBuffer;
 use rodio::cpal::BufferSize;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
 /// Small output buffer: keeps the clock close to the audible position and makes
 /// pause/volume changes responsive. Rodio's default is 100 ms, far too much for
@@ -23,12 +24,53 @@ struct StretchJob {
   rx: Receiver<Result<Vec<f32>, String>>,
 }
 
+/// Playback source over a shared PCM buffer, so starting a song does not copy
+/// the whole track into the audio engine.
+#[derive(Clone)]
+struct SharedSamples {
+  data: Arc<[f32]>,
+  pos: usize,
+}
+
+impl SharedSamples {
+  fn new(data: Arc<[f32]>) -> Self { Self { data, pos: 0 } }
+}
+
+impl Iterator for SharedSamples {
+  type Item = f32;
+
+  fn next(&mut self) -> Option<Self::Item> {
+    let sample = *self.data.get(self.pos)?;
+    self.pos += 1;
+    Some(sample)
+  }
+
+  fn size_hint(&self) -> (usize, Option<usize>) {
+    let remaining = self.data.len().saturating_sub(self.pos);
+    (remaining, Some(remaining))
+  }
+}
+
+impl ExactSizeIterator for SharedSamples {}
+
+impl Source for SharedSamples {
+  fn current_span_len(&self) -> Option<usize> { Some(self.data.len().saturating_sub(self.pos)) }
+
+  fn channels(&self) -> ChannelCount { NonZero::new(2).unwrap() }
+
+  fn sample_rate(&self) -> SampleRate { NonZero::new(48_000).unwrap() }
+
+  fn total_duration(&self) -> Option<Duration> { Some(Duration::from_secs_f64(self.data.len() as f64 / (2.0 * 48_000.0))) }
+}
+
 pub struct AudioEngine {
   sink: Option<MixerDeviceSink>,
   player: Option<Player>,
   error: Option<String>,
   stretch: Option<StretchJob>,
-  prepared: Option<(f32, Vec<f32>)>,
+  prepared: Option<(f32, Arc<[f32]>)>,
+  /// Cached hit click, shared by every hit sound player.
+  hit: Arc<[f32]>,
   /// Seconds of audio the device has accepted but not played yet.
   output_latency: f32,
   /// Source-audio seconds per second of the played buffer.
@@ -48,25 +90,24 @@ impl AudioEngine {
       BufferSize::Fixed(frames) => *frames as f32 / config.sample_rate().get() as f32,
       BufferSize::Default => 0.0,
       };
-      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, output_latency, source_scale: 1.0, latency_source: 0.0 }
+      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, hit: hit_click(), output_latency, source_scale: 1.0, latency_source: 0.0 }
     }
-    Err(error) => Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
+    Err(error) => Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, hit: hit_click(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
     }
   }
 
   /// Starts a pitch-preserving tempo conversion when `rate` is not 1.0.
   /// The countdown gives ffmpeg enough time to prepare before the song starts.
-  pub fn prepare_rate(&mut self, stereo: &[f32], rate: f32) {
+  pub fn prepare_rate(&mut self, stereo: Arc<[f32]>, rate: f32) {
     self.stretch = None;
     self.prepared = None;
     let rate = rate.clamp(0.25, 3.0);
     if (rate - 1.0).abs() < 0.002 || stereo.is_empty() {
       return;
     }
-    let samples = stereo.to_vec();
     let (tx, rx) = channel();
     let spawned = std::thread::Builder::new().name("audio-stretch".into()).spawn(move || {
-      let _ = tx.send(stretch_audio(&samples, rate));
+      _ = tx.send(stretch_audio(&stereo, rate));
     });
     match spawned {
     Ok(_) => self.stretch = Some(StretchJob { rate, rx }),
@@ -80,7 +121,7 @@ impl AudioEngine {
     match result {
     Ok(Ok(buffer)) => {
       self.stretch = None;
-      self.prepared = Some((rate, buffer));
+      self.prepared = Some((rate, Arc::from(buffer)));
       true
     }
     Ok(Err(error)) => {
@@ -99,13 +140,13 @@ impl AudioEngine {
 
   /// Plays the original buffer at 1.0×, or a prepared tempo-converted buffer
   /// at 1.0×, so the pitch never follows the playback rate.
-  pub fn start_ready(&mut self, stereo: &[f32], rate: f32, volume: f32) -> bool {
+  pub fn start_ready(&mut self, stereo: Arc<[f32]>, rate: f32, volume: f32) -> bool {
     let rate = rate.clamp(0.25, 3.0);
     if (rate - 1.0).abs() > 0.002
       && let Some((prepared_rate, buffer)) = self.prepared.take()
       && (prepared_rate - rate).abs() < 0.002
     {
-      return self.start_buffer(&buffer, 1.0, rate, rate, volume);
+      return self.start_buffer(buffer, 1.0, rate, rate, volume);
     }
     self.start_buffer(stereo, rate, 1.0, rate, volume)
   }
@@ -113,17 +154,15 @@ impl AudioEngine {
   /// `speed` is rodio's resampling speed, `source_scale` converts played-buffer
   /// seconds to source-audio seconds, and `latency_scale` converts the device
   /// latency to source-audio seconds (always the chart's playback rate).
-  fn start_buffer(&mut self, stereo: &[f32], speed: f32, source_scale: f32, latency_scale: f32, volume: f32) -> bool {
+  fn start_buffer(&mut self, stereo: Arc<[f32]>, speed: f32, source_scale: f32, latency_scale: f32, volume: f32) -> bool {
     self.stop();
     let Some(sink) = &self.sink else { return false };
     if stereo.is_empty() {
       self.error = Some("音频样本为空".into());
       return false;
     }
-    let channels = NonZero::new(2u16).unwrap();
-    let sample_rate = NonZero::new(48_000u32).unwrap();
     let player = Player::connect_new(sink.mixer());
-    player.append(SamplesBuffer::new(channels, sample_rate, stereo.to_vec()));
+    player.append(SharedSamples::new(stereo));
     player.set_speed(speed.clamp(0.25, 3.0));
     player.set_volume(volume.clamp(0.0, 4.0));
     player.play();
@@ -180,7 +219,7 @@ impl AudioEngine {
   pub fn play_hit(&self, volume: f32) {
     let Some(sink) = &self.sink else { return };
     let player = Player::connect_new(sink.mixer());
-    player.append(SamplesBuffer::new(NonZero::new(2u16).unwrap(), NonZero::new(48_000u32).unwrap(), hit_click()));
+    player.append(SharedSamples::new(Arc::clone(&self.hit)));
     player.set_volume(volume.clamp(0.0, 1.0));
     player.play();
     player.detach();
@@ -191,7 +230,7 @@ impl AudioEngine {
   /// Device-free engine for logic tests: every call is a no-op and
   /// [`AudioEngine::is_active`] stays false, like a machine without audio.
   #[cfg(test)]
-  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
+  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, hit: hit_click(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
 }
 
 /// Uses ffmpeg's `atempo` filter (chained outside 0.5–2.0×) to change tempo
@@ -240,12 +279,12 @@ fn atempo_chain(rate: f32) -> String {
     chain.push_str("atempo=0.5,");
     rate /= 0.5;
   }
-  let _ = write!(chain, "atempo={rate:.5},aresample=48000");
+  _ = write!(chain, "atempo={rate:.5},aresample=48000");
   chain
 }
 
 /// 80 ms stereo click: a bright transient plus a short pitched body.
-fn hit_click() -> Vec<f32> {
+fn hit_click() -> Arc<[f32]> {
   let rate = 48_000.0f32;
   let frames = (rate * 0.08) as usize;
   (0..frames)
@@ -318,6 +357,18 @@ mod tests {
   }
 
   #[test]
+  fn shared_source_reports_the_whole_buffer_once() {
+    let data = Arc::new([0.1, -0.2, 0.3, -0.4]);
+    let mut source = SharedSamples::new(data.clone());
+    assert_eq!(source.current_span_len(), Some(4));
+    assert_eq!(source.total_duration(), Some(Duration::from_secs_f64(4.0 / 96_000.0)));
+    assert_eq!(source.next(), Some(0.1));
+    assert_eq!(source.next(), Some(-0.2));
+    assert_eq!(source.by_ref().count(), 2);
+    assert_eq!(source.current_span_len(), Some(0));
+  }
+
+  #[test]
   fn stretch_audio_preserves_pitch_while_changing_duration() {
     let rate = 48_000.0;
     let mut sine = Vec::new();
@@ -328,7 +379,7 @@ mod tests {
     let stretched = stretch_audio(&sine, 2.0).unwrap();
     let ratio = stretched.len() as f32 / sine.len() as f32;
     assert!((ratio - 0.5).abs() < 0.05, "duration ratio {ratio}");
-    let left: Vec<f32> = stretched.chunks_exact(2).map(|frame| frame[0]).collect();
+    let left: Vec<f32> = stretched.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect();
     let crossings = left.windows(2).filter(|pair| (pair[0] < 0.0) != (pair[1] < 0.0)).count();
     let hz = crossings as f32 / 2.0 / (left.len() as f32 / rate);
     assert!((hz - 440.0).abs() < 25.0, "estimated pitch {hz} Hz");

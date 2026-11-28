@@ -220,7 +220,7 @@ pub fn write_local_timestamp(timestamp: u64, out: &mut String) {
   use std::fmt::Write as _;
   out.clear();
   if let Some(utc) = chrono::DateTime::from_timestamp(timestamp as i64, 0) {
-    let _ = write!(out, "{}", utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"));
+    _ = write!(out, "{}", utc.with_timezone(&chrono::Local).format("%m-%d %H:%M"));
   } else {
     out.push('—');
   }
@@ -259,7 +259,6 @@ pub fn record_recent(recent: &mut Vec<RecentSong>, path: String, hash: u64, titl
   previous_path_hash.filter(|old| *old != hash).map(|old| format!("文件内容已变化（哈希 {old:016x} → {hash:016x}），已作为新的谱面记录保存。"))
 }
 
-/// Everything written to the user's configuration file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {

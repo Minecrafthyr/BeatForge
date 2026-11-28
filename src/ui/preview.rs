@@ -1,19 +1,16 @@
-//! Dedicated appearance / preview page.
-//!
-//! Every option that changes what the player sees lives here: tints, panels,
-//! text contrast, background, lane appearance and colors, note-type colors,
-//! gameplay HUD visibility and hit feedback. The preview is not a drawing of
-//! the game: it *is* the gameplay renderer (same sprites, textures, clock and
-//! update systems) filling the whole window, with these controls docked over
-//! it. Hit effects and sounds are tried through the same gameplay paths.
-//!
-//! The header's "重置进度" button restarts this preview run from the chart's
-//! first note; it never touches the saved settings or play history.
+//! Dedicated appearance / preview page, rendered by the real gameplay scene.
 
-use super::*;
-use crate::app::{BackgroundFit, HitEffect, LaneColorSet, LaneStyle, PreviewSection, VideoResolution};
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, egui};
+
+use super::style::*;
+use super::tips::*;
+use super::widgets::*;
+use crate::app::{AppData, Appearance, BackgroundFit, FilePicker, HitEffect, LaneColorSet, LaneStyle, PreviewPanel, PreviewSection, Screen, ScreenInfo, TextContrast, VideoResolution};
+use crate::audio::AudioEngine;
 use crate::chart::NoteKind;
 use crate::game::Gameplay;
+use crate::tuning::Field;
 use crate::{background, input};
 
 const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
@@ -317,7 +314,7 @@ fn background_tab(ui: &mut egui::Ui, data: &mut AppData, picker: &FilePicker, me
     }
   });
   if data.appearance.video_resolution == VideoResolution::Screen {
-    hint(ui, &format!("当前屏幕最长边 {screen_edge} px；视频超过此尺寸时等比缩小。"));
+    hint(ui, format!("当前屏幕最长边 {screen_edge} px；视频超过此尺寸时等比缩小。"));
   }
   ui.add_space(4.0);
   ui.horizontal(|ui| {
@@ -373,7 +370,7 @@ fn lanes_tab(ui: &mut egui::Ui, data: &mut AppData, panel: &mut PreviewPanel) {
     });
   }
   if let Some(lane) = panel.listening {
-    hint(ui, &format!("正在绑定第 {} 列：按下任意受支持的键，Esc 取消。", lane + 1));
+    hint(ui, format!("正在绑定第 {} 列：按下任意受支持的键，Esc 取消。", lane + 1));
   }
 }
 

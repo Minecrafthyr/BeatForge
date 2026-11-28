@@ -20,6 +20,10 @@ const FALLBACK_HEIGHT: u32 = 540;
 /// texture on common GPUs and would exhaust memory long before that.
 const MAX_TEXTURE_EDGE: u32 = 8192;
 const VIDEO_FPS: f32 = 30.0;
+/// Frames the decoder may buffer ahead of the playhead. Each frame is a full
+/// RGBA buffer, so a deep queue is expensive; two frames (~66 ms at 30 fps)
+/// already absorb short render stalls, and every extra slot costs a full frame.
+const FRAME_QUEUE: usize = 2;
 /// A resumed video seeks even when the clock moved by a single frame; steady
 /// playback only restarts the decoder once it has fallen a full second behind,
 /// which a merely slow decoder should never trigger.
@@ -79,8 +83,8 @@ pub struct VideoSprite;
 
 impl Drop for ActiveVideo {
   fn drop(&mut self) {
-    let _ = self.child.kill();
-    let _ = self.child.wait();
+    _ = self.child.kill();
+    _ = self.child.wait();
   }
 }
 
@@ -133,10 +137,13 @@ impl ActiveVideo {
   /// current playback position.
   fn resize(&mut self, commands: &mut Commands, images: &mut Assets<Image>, size: VideoSize, start_frame: u64) {
     let Some((child, frames)) = spawn_ffmpeg(&self.path, start_frame as f32 / VIDEO_FPS, size) else { return };
-    let _ = self.child.kill();
-    let _ = self.child.wait();
+    _ = self.child.kill();
+    _ = self.child.wait();
     commands.entity(self.sprite).despawn();
-    let texture = images.add(Image::new(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (size.width * size.height * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    // `new_uninit` skips the full-size zero buffer: the first decoded frame is
+    // uploaded into an empty GPU texture a few frames later, and at large
+    // decode sizes that placeholder would otherwise be a wasted allocation.
+    let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, -700.0), Visibility::Hidden, VideoSprite)).id();
     self.child = child;
     self.frames = frames;
@@ -153,8 +160,8 @@ impl ActiveVideo {
     let seconds = target as f32 / VIDEO_FPS;
     match spawn_ffmpeg(&self.path, seconds, self.size) {
     Some((child, frames)) => {
-      let _ = self.child.kill();
-      let _ = self.child.wait();
+      _ = self.child.kill();
+      _ = self.child.wait();
       self.child = child;
       self.frames = frames;
       self.next_index = target;
@@ -162,7 +169,7 @@ impl ActiveVideo {
     None => {
       // Without a decoder the frozen frame is all that is left; drop the old
       // pipe so its stale, pre-pause frames are never presented as current.
-      let _ = self.child.kill();
+      _ = self.child.kill();
       self.next_index = target + 1;
     }
     }
@@ -183,7 +190,10 @@ impl VideoState {
       self.message = Some("无法启动视频解码".into());
       return;
     };
-    let texture = images.add(Image::new(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, vec![0; (size.width * size.height * 4) as usize], TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    // `new_uninit` skips the full-size zero buffer: the first decoded frame is
+    // uploaded into an empty GPU texture a few frames later, and at large
+    // decode sizes that placeholder would otherwise be a wasted allocation.
+    let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, -700.0), Visibility::Hidden, VideoSprite)).id();
     self.active = Some(ActiveVideo { child, frames, path: path.to_path_buf(), texture, sprite, source, size, next_index: 0, visible: false, was_playing: false });
     self.message = None;
@@ -237,8 +247,8 @@ impl VideoState {
 
   pub fn stop(&mut self, commands: &mut Commands) {
     if let Some(mut active) = self.active.take() {
-      let _ = active.child.kill();
-      let _ = active.child.wait();
+      _ = active.child.kill();
+      _ = active.child.wait();
       commands.entity(active.sprite).despawn();
     }
   }
@@ -257,7 +267,7 @@ fn spawn_ffmpeg(path: &Path, start: f32, size: VideoSize) -> Option<(Child, Rece
   }
   let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
   let mut stdout = child.stdout.take()?;
-  let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(6);
+  let (tx, rx): (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) = sync_channel(FRAME_QUEUE);
   let frame_bytes = (size.width * size.height * 4) as usize;
   std::thread::Builder::new()
     .name("ffmpeg-frames".into())
@@ -358,7 +368,7 @@ mod tests {
     // Second 9 lies in the blue segment (8–12); a non-seeking resume would
     // still be showing the red/green of the pause point.
     assert_eq!(first_frame_color(&path, 9.0, size), 'b', "the seek lands on second 9");
-    let _ = std::fs::remove_file(&path);
+    _ = std::fs::remove_file(&path);
   }
 
   /// Sources of any shape are scaled without cropping, and the raw frame size
@@ -376,9 +386,9 @@ mod tests {
       let (mut child, frames) = spawn_ffmpeg(&path, 0.0, size).expect("decoder starts");
       let frame = frames.recv_timeout(Duration::from_secs(60)).expect("decoder delivers a frame");
       assert_eq!(frame.len(), (size.width * size.height * 4) as usize, "{width}x{height} frame size");
-      let _ = child.kill();
-      let _ = child.wait();
-      let _ = std::fs::remove_file(&path);
+      _ = child.kill();
+      _ = child.wait();
+      _ = std::fs::remove_file(&path);
     }
   }
 
@@ -386,8 +396,8 @@ mod tests {
   fn first_frame_color(path: &Path, start: f32, size: VideoSize) -> char {
     let (mut child, frames) = spawn_ffmpeg(path, start, size).expect("decoder starts");
     let frame = frames.recv_timeout(Duration::from_secs(60)).expect("decoder delivers a frame");
-    let _ = child.kill();
-    let _ = child.wait();
+    _ = child.kill();
+    _ = child.wait();
     let center = ((size.height / 2 * size.width + size.width / 2) * 4) as usize;
     let [r, g, b, _] = [frame[center], frame[center + 1], frame[center + 2], frame[center + 3]];
     if r > g && r > b {

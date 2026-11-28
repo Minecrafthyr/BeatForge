@@ -80,8 +80,8 @@ pub fn band_range(bands: &[BandInfo], range: Range<f32>) -> Range<usize> {
 }
 
 /// Linear-interpolated percentile of `values` (0..=1). Returns 0 for empty input.
-pub fn percentile(values: &[f32], p: f32) -> f32 {
-  let mut sorted: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+pub fn percentile(values: impl IntoIterator<Item = f32>, p: f32) -> f32 {
+  let mut sorted: Vec<f32> = values.into_iter().filter(|v| v.is_finite()).collect();
   if sorted.is_empty() {
     return 0.0;
   }
@@ -132,10 +132,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
       let mut weighted = 0.0;
       let mut weight = 0.0;
       for (band, (lo, hi)) in bins.iter().enumerate() {
-        let mut power = 0.0;
-        for bin in *lo..*hi {
-          power += buffer[bin].norm_sqr();
-        }
+        let power: f32 = buffer[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
         let amplitude = (power / (hi - lo) as f32).sqrt() / (FFT_SIZE as f32 * 0.5);
         let energy = amplitude.mul_add(8.0, 1.0).ln();
         out.energy[frame * N_BANDS + band] = energy;
@@ -172,11 +169,8 @@ fn band_bins(bands: &[BandInfo], sample_rate: u32) -> Vec<(usize, usize)> {
 }
 
 fn normalize(out: &mut ChannelBands, frames: usize) {
-  let mut band = Vec::with_capacity(frames);
   for b in 0..N_BANDS {
-    band.clear();
-    band.extend((0..frames).map(|f| out.energy[f * N_BANDS + b]));
-    let reference = percentile(&band, 0.98);
+    let reference = percentile((0..frames).map(|f| out.energy[f * N_BANDS + b]), 0.98);
     if reference > 1e-4 {
       for f in 0..frames {
         out.energy[f * N_BANDS + b] = (out.energy[f * N_BANDS + b] / reference).clamp(0.0, 1.0);
@@ -192,7 +186,7 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
       out.flux[f * N_BANDS + b] = delta.max(0.0);
     }
   }
-  let reference = percentile(&out.flux, 0.99);
+  let reference = percentile(out.flux.iter().copied(), 0.99);
   if reference > 1e-5 {
     for value in &mut out.flux {
       *value = (*value / reference).clamp(0.0, 1.0);
@@ -257,7 +251,7 @@ mod tests {
 
   #[test]
   fn percentile_interpolates() {
-    assert!((percentile(&[1.0, 2.0, 3.0], 0.5) - 2.0).abs() < 1e-6);
-    assert_eq!(percentile(&[], 0.5), 0.0);
+    assert!((percentile([1.0, 2.0, 3.0], 0.5) - 2.0).abs() < 1e-6);
+    assert_eq!(percentile([], 0.5), 0.0);
   }
 }

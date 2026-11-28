@@ -45,6 +45,7 @@ fn main() {
     .insert_non_send(VideoState::default())
     .insert_non_send(background::CustomBackground::default())
     .add_systems(Startup, (textures::setup_assets, setup_camera, background::spawn_background).chain())
+    .add_systems(Update, textures::release_background_cpu_data)
     // Runs in `First` so every later schedule already sees this frame's focus
     // and occlusion state, including the one that decides whether to present.
     .add_systems(First, app::update_background_state)

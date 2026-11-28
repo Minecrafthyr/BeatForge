@@ -4,8 +4,10 @@
 //! Audio is decoded to interleaved f32 at a fixed analysis rate so the STFT and
 //! the gameplay clock share the same time base.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -30,8 +32,8 @@ pub struct MediaInfo {
 pub struct LoadedMedia {
   pub info: MediaInfo,
   pub analysis: Analysis,
-  /// Interleaved stereo samples ready for rodio.
-  pub stereo: Vec<f32>,
+  /// Interleaved stereo samples shared with the playback source.
+  pub stereo: Arc<[f32]>,
   /// Median-loudness normalization gain computed from [`LoadedMedia::stereo`].
   pub balance_gain: f32,
   /// Content hash used as the per-song configuration index.
@@ -114,53 +116,99 @@ fn parse_rate(text: &str) -> f32 {
 
 /// Decodes the first audio stream to interleaved f32 at 48 kHz.
 pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
-  let output = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"]).output().map_err(|error| format!("无法运行 ffmpeg：{error}"))?;
-  if !output.status.success() {
-    let stderr = String::from_utf8_lossy(&output.stderr);
+  let mut child = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| format!("无法运行 ffmpeg：{error}"))?;
+  let mut stdout = child.stdout.take().ok_or("无法读取 ffmpeg 输出")?;
+  let stderr = child.stderr.take();
+  // Drain stderr concurrently so a chatty failure cannot fill the pipe and
+  // deadlock the decoder while stdout is still being read.
+  let stderr_reader = std::thread::spawn(move || {
+    let mut text = Vec::new();
+    if let Some(mut stderr) = stderr {
+      _ = stderr.read_to_end(&mut text);
+    }
+    text
+  });
+
+  let mut samples = Vec::new();
+  let mut pending = Vec::with_capacity(64 * 1024 + 3);
+  let mut buffer = [0u8; 64 * 1024];
+  loop {
+    let read = match stdout.read(&mut buffer) {
+    Ok(0) => break,
+    Ok(read) => read,
+    Err(error) => {
+      _ = child.kill();
+      _ = child.wait();
+      return Err(format!("读取 ffmpeg 输出失败：{error}"));
+    }
+    };
+    pending.extend_from_slice(&buffer[..read]);
+    let complete = pending.len() / 4 * 4;
+    samples.reserve(complete / 4);
+    for bytes in pending[..complete].as_chunks::<4>().0 {
+      samples.push(f32::from_le_bytes(*bytes));
+    }
+    pending.drain(..complete);
+  }
+
+  let status = child.wait().map_err(|error| format!("等待 ffmpeg 失败：{error}"))?;
+  let stderr = stderr_reader.join().unwrap_or_default();
+  if !status.success() {
+    let stderr = String::from_utf8_lossy(&stderr);
     return Err(format!("音频解码失败：{}", stderr.trim().chars().take(400).collect::<String>()));
   }
-  if output.stdout.len() < 4 {
+  if samples.is_empty() {
     return Err("解码结果为空".into());
   }
-  let mut samples: Vec<f32> = output.stdout.as_chunks::<4>().0.iter().map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
   let usable = samples.len() - samples.len() % channels.max(1);
   samples.truncate(usable);
   Ok(samples)
 }
 
 /// Downmixes arbitrary channel layouts to stereo for playback.
-pub fn to_stereo(samples: &[f32], channels: usize) -> Vec<f32> {
+///
+/// Consumes the decoded buffer and writes the stereo result back into it in
+/// place, so multi-channel sources do not need a second full-size allocation.
+pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<[f32]> {
   let channels = channels.max(1);
-  if channels == 1 {
-    let mut out = Vec::with_capacity(samples.len() * 2);
-    for &s in samples {
-      out.extend([s, s]);
+  match channels {
+  1 => {
+    let frames = samples.len();
+    samples.resize(frames * 2, 0.0);
+    for frame in (0..frames).rev() {
+      let sample = samples[frame];
+      samples[frame * 2] = sample;
+      samples[frame * 2 + 1] = sample;
     }
-    return out;
   }
-  if channels == 2 {
-    return samples.to_vec();
-  }
-  let frames = samples.len() / channels;
-  let mut out = Vec::with_capacity(frames * 2);
-  for frame in samples.chunks_exact(channels) {
-    let mut left = frame[0];
-    let mut right = frame[1];
-    for (channel, &sample) in frame.iter().enumerate().skip(2) {
-      match channel {
-      2 => {
-        left += sample * 0.5;
-        right += sample * 0.5;
+  2 => {}
+  _ => {
+    let frames = samples.len() / channels;
+    for frame in 0..frames {
+      let base = frame * channels;
+      let mut left = samples[base];
+      let mut right = samples[base + 1];
+      for channel in 2..channels {
+        let sample = samples[base + channel];
+        match channel {
+        2 => {
+          left += sample * 0.5;
+          right += sample * 0.5;
+        }
+        3 => {}
+        c if c % 2 == 0 => left += sample * 0.6,
+        _ => right += sample * 0.6,
+        }
       }
-      3 => {}
-      c if c % 2 == 0 => left += sample * 0.6,
-      _ => right += sample * 0.6,
-      }
+      samples[frame * 2] = (left * 0.55).clamp(-1.0, 1.0);
+      samples[frame * 2 + 1] = (right * 0.55).clamp(-1.0, 1.0);
     }
-    out.push((left * 0.55).clamp(-1.0, 1.0));
-    out.push((right * 0.55).clamp(-1.0, 1.0));
+    samples.truncate(frames * 2);
   }
-  out
+  }
+  // `truncate` keeps the old capacity, which for a 5.1 source would still hold
+  // the full multi-channel allocation; shrink it after the downmix.
+  Arc::from(samples)
 }
 
 /// Probe, decode, analyze and prepare playback samples in one blocking call.
@@ -174,7 +222,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
   progress(0.15, "分析频谱…");
   let mut analysis_progress = |p: f32| progress(0.15 + p * 0.8, "分析频谱…");
   let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);
-  let stereo = to_stereo(&samples, info.audio_channels);
+  let stereo = to_stereo(samples, info.audio_channels);
   let balance_gain = crate::audio::balance_gain(&stereo);
   progress(1.0, "就绪");
   Ok(LoadedMedia { info, analysis, stereo, balance_gain, hash })
@@ -205,20 +253,30 @@ mod tests {
 
   #[test]
   fn mono_becomes_dual_channel() {
-    let stereo = to_stereo(&[0.25, -0.5], 1);
-    assert_eq!(stereo, vec![0.25, 0.25, -0.5, -0.5]);
+    let stereo = to_stereo(vec![0.25, -0.5], 1);
+    assert_eq!(*stereo, [0.25, 0.25, -0.5, -0.5]);
   }
 
   #[test]
-  fn stereo_is_preserved() {
+  fn stereo_is_reused_without_copying() {
     let input = vec![0.1, 0.2, 0.3, 0.4];
-    assert_eq!(to_stereo(&input, 2), input);
+    let ptr = input.as_ptr();
+    let stereo = to_stereo(input, 2);
+    assert_eq!(stereo.as_ptr(), ptr);
+    assert_eq!(*stereo, [0.1, 0.2, 0.3, 0.4]);
+  }
+
+  #[test]
+  fn surround_downmix_uses_the_same_weights() {
+    let stereo = to_stereo(vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6], 6);
+    assert!((stereo[0] - 0.3025).abs() < 1e-6, "left {}", stereo[0]);
+    assert!((stereo[1] - 0.3905).abs() < 1e-6, "right {}", stereo[1]);
   }
 
   #[test]
   fn surround_downmix_is_finite() {
     let input: Vec<f32> = (0..6 * 100).map(|i| (i % 17) as f32 / 17.0 - 0.5).collect();
-    let stereo = to_stereo(&input, 6);
+    let stereo = to_stereo(input, 6);
     assert_eq!(stereo.len(), 200);
     assert!(stereo.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
   }
