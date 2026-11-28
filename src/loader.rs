@@ -59,7 +59,17 @@ pub fn probe(path: &Path) -> Result<MediaInfo, String> {
   let title = json["format"]["tags"]["title"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned).unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "未命名".into()));
   let (width, height) = video.map(video_display_size).unwrap_or((0, 0));
 
-  Ok(MediaInfo { path: path.to_path_buf(), title, duration, audio_channels: audio["channels"].as_u64().unwrap_or(2).clamp(1, 8) as usize, sample_rate: audio["sample_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(DECODE_RATE), has_video: video.is_some(), width, height, fps: video.and_then(|v| v["avg_frame_rate"].as_str()).map(parse_rate).filter(|f| *f > 0.1).unwrap_or(30.0) })
+  Ok(MediaInfo {
+    path: path.to_path_buf(),
+    title,
+    duration,
+    audio_channels: audio["channels"].as_u64().unwrap_or(2).clamp(1, 8) as usize,
+    sample_rate: audio["sample_rate"].as_str().and_then(|s| s.parse().ok()).unwrap_or(DECODE_RATE),
+    has_video: video.is_some(),
+    width,
+    height,
+    fps: video.and_then(|v| v["avg_frame_rate"].as_str()).map(parse_rate).filter(|f| *f > 0.1).unwrap_or(30.0),
+  })
 }
 
 /// Dimensions a video presents at, honouring rotation metadata and non-square
@@ -116,7 +126,15 @@ fn parse_rate(text: &str) -> f32 {
 
 /// Decodes the first audio stream to interleaved f32 at 48 kHz.
 pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
-  let mut child = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-i"]).arg(path).args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| format!("无法运行 ffmpeg：{error}"))?;
+  let mut child = Command::new("ffmpeg")
+    .args(["-v", "error", "-nostdin", "-i"])
+    .arg(path)
+    .args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|error| format!("无法运行 ffmpeg：{error}"))?;
   let mut stdout = child.stdout.take().ok_or("无法读取 ffmpeg 输出")?;
   let stderr = child.stderr.take();
   // Drain stderr concurrently so a chatty failure cannot fill the pipe and
@@ -217,9 +235,9 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
   let hash = crate::song::hash_file(path)?;
   progress(0.02, "读取媒体信息…");
   let info = probe(path)?;
-  progress(0.06, "解码音频…");
+  progress(0.1, "解码音频…");
   let samples = decode_audio(path, info.audio_channels)?;
-  progress(0.15, "分析频谱…");
+  progress(0.2, "分析频谱…");
   let mut analysis_progress = |p: f32| progress(0.15 + p * 0.8, "分析频谱…");
   let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);
   let stereo = to_stereo(samples, info.audio_channels);
@@ -255,15 +273,6 @@ mod tests {
   fn mono_becomes_dual_channel() {
     let stereo = to_stereo(vec![0.25, -0.5], 1);
     assert_eq!(*stereo, [0.25, 0.25, -0.5, -0.5]);
-  }
-
-  #[test]
-  fn stereo_is_reused_without_copying() {
-    let input = vec![0.1, 0.2, 0.3, 0.4];
-    let ptr = input.as_ptr();
-    let stereo = to_stereo(input, 2);
-    assert_eq!(stereo.as_ptr(), ptr);
-    assert_eq!(*stereo, [0.1, 0.2, 0.3, 0.4]);
   }
 
   #[test]

@@ -208,7 +208,10 @@ impl VideoState {
   /// `resumed` is true on the first frame after a suspended window returns:
   /// the clock jumped while nothing was presented, so the frozen picture is
   /// stale and the next running clock seeks instead of decoding through it.
-  pub fn update(&mut self, commands: &mut Commands, images: &mut Assets<Image>, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<VideoSprite>>, area: Vec2, fit: crate::app::BackgroundFit, max_edge: Option<u32>, song_time: f32, playing: bool, resumed: bool) {
+  pub fn update(
+    &mut self, commands: &mut Commands, images: &mut Assets<Image>, sprites: &mut Query<(&mut Sprite, &mut Visibility), With<VideoSprite>>, area: Vec2, fit: crate::app::BackgroundFit, max_edge: Option<u32>, song_time: f32, playing: bool,
+    resumed: bool,
+  ) {
     let Some(active) = &mut self.active else { return };
     let desired = active.source.decode(max_edge);
     if played_before(active.was_playing, resumed) && !playing {
@@ -292,7 +295,20 @@ mod tests {
 
   use super::*;
 
-  fn active(frames: Receiver<Vec<u8>>, next_index: u64) -> ActiveVideo { ActiveVideo { child: fake_child(), frames, path: PathBuf::new(), texture: Handle::default(), sprite: Entity::PLACEHOLDER, source: VideoSize::new(FALLBACK_WIDTH, FALLBACK_HEIGHT), size: VideoSize::new(FALLBACK_WIDTH, FALLBACK_HEIGHT), next_index, visible: false, was_playing: true } }
+  fn active(frames: Receiver<Vec<u8>>, next_index: u64) -> ActiveVideo {
+    ActiveVideo {
+      child: fake_child(),
+      frames,
+      path: PathBuf::new(),
+      texture: Handle::default(),
+      sprite: Entity::PLACEHOLDER,
+      source: VideoSize::new(FALLBACK_WIDTH, FALLBACK_HEIGHT),
+      size: VideoSize::new(FALLBACK_WIDTH, FALLBACK_HEIGHT),
+      next_index,
+      visible: false,
+      was_playing: true,
+    }
+  }
 
   #[test]
   fn decode_size_keeps_the_source_aspect_ratio() {
@@ -360,7 +376,12 @@ mod tests {
   #[test]
   fn seeking_starts_the_decoder_at_the_requested_time() {
     let path = std::env::temp_dir().join(format!("beatforge-seek-{}.mp4", std::process::id()));
-    let generated = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=lime:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=4"]).args(["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]", "-map", "[v]", "-g", "15", "-c:v", "libx264"]).arg(&path).status().expect("ffmpeg available");
+    let generated = Command::new("ffmpeg")
+      .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=lime:s=320x180:r=30:d=4", "-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=4"])
+      .args(["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]", "-map", "[v]", "-g", "15", "-c:v", "libx264"])
+      .arg(&path)
+      .status()
+      .expect("ffmpeg available");
     assert!(generated.success(), "could not build the test clip");
 
     let size = VideoSize::new(320, 180).decode(Some(1920));

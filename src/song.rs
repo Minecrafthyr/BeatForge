@@ -282,7 +282,10 @@ pub struct PlayRecord {
 }
 
 impl PlayRecord {
-  pub fn from_result(result: &RunResult, chart: Option<String>) -> Self { Self { timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs()), score: result.score, accuracy: result.accuracy, perfect: result.perfect, good: result.good, normal: result.normal, miss: result.miss, max_combo: result.max_combo, notes: result.notes, rate: result.rate, difficulty: result.difficulty, full_combo: result.full_combo, average_offset_ms: result.average_offset_ms, chart } }
+  pub fn from_result(result: &RunResult, chart: Option<String>) -> Self {
+    let RunResult { difficulty, score, perfect, good, normal, miss, max_combo, notes, accuracy, full_combo, rate, average_offset_ms, .. } = *result;
+    Self { timestamp: SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs()), score, accuracy, perfect, good, normal, miss, max_combo, notes, rate, difficulty, full_combo, average_offset_ms, chart }
+  }
 
   pub fn grade(&self) -> &'static str { grade(self.accuracy, self.full_combo) }
 
@@ -486,7 +489,8 @@ mod tests {
     data.song_hash = Some(hash);
     data.song = read_song(&path);
 
-    let demo = RunResult { title: String::new(), difficulty: 5, score: 1_000_000, perfect: 100, good: 0, normal: 0, miss: 0, max_combo: 100, notes: 100, accuracy: 1.0, full_combo: true, rate: 1.0, average_offset_ms: None, autoplay: true, best_score: None };
+    let demo =
+      RunResult { title: String::new(), difficulty: 5, score: 1_000_000, perfect: 100, good: 0, normal: 0, miss: 0, max_combo: 100, notes: 100, accuracy: 1.0, full_combo: true, rate: 1.0, average_offset_ms: None, autoplay: true, best_score: None };
     data.record_result(&demo);
     assert_eq!(data.song.history.len(), 1, "a demo run must not append to the history");
     assert_eq!(data.song.best().map(|record| record.score), Some(4321));
@@ -620,7 +624,8 @@ mod tests {
 
   #[test]
   fn best_record_prefers_score_then_accuracy() {
-    let data = SongData { history: vec![PlayRecord { score: 500, accuracy: 0.99, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.90, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.95, ..Default::default() }], ..Default::default() };
+    let data =
+      SongData { history: vec![PlayRecord { score: 500, accuracy: 0.99, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.90, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.95, ..Default::default() }], ..Default::default() };
     let best = data.best().unwrap();
     assert_eq!(best.score, 700);
     assert!((best.accuracy - 0.95).abs() < 1e-6);

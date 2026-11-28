@@ -3,6 +3,7 @@
 //! `rodio` is used directly (instead of Bevy audio) because the gameplay clock
 //! and the video pipeline both need the source position, including speed changes.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::num::NonZero;
@@ -12,7 +13,10 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use rodio::cpal::BufferSize;
-use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+
+use crate::chart::NoteKind::{self, Pass};
+use crate::config::{NoteSoundMap, SoundChoice, SoundStyle};
 
 /// Small output buffer: keeps the clock close to the audible position and makes
 /// pause/volume changes responsive. Rodio's default is 100 ms, far too much for
@@ -69,8 +73,10 @@ pub struct AudioEngine {
   error: Option<String>,
   stretch: Option<StretchJob>,
   prepared: Option<(f32, Arc<[f32]>)>,
-  /// Cached hit click, shared by every hit sound player.
-  hit: Arc<[f32]>,
+  /// Cached feedback voices, shared by every hit and pass sound player.
+  sounds: FeedbackSounds,
+  /// Custom feedback sound files by path, decoded on first use.
+  custom: HashMap<String, CustomSound>,
   /// Seconds of audio the device has accepted but not played yet.
   output_latency: f32,
   /// Source-audio seconds per second of the played buffer.
@@ -90,9 +96,9 @@ impl AudioEngine {
       BufferSize::Fixed(frames) => *frames as f32 / config.sample_rate().get() as f32,
       BufferSize::Default => 0.0,
       };
-      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, hit: hit_click(), output_latency, source_scale: 1.0, latency_source: 0.0 }
+      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency, source_scale: 1.0, latency_source: 0.0 }
     }
-    Err(error) => Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, hit: hit_click(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
+    Err(error) => Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
     }
   }
 
@@ -215,11 +221,50 @@ impl AudioEngine {
   /// True when the main song has reached the end of its sample buffer.
   pub fn finished(&self) -> bool { self.player.as_ref().is_some_and(Player::empty) }
 
-  /// One short, dry click layered over the song for hit feedback.
-  pub fn play_hit(&self, volume: f32) {
+  /// Plays the feedback sound one note kind is assigned in `note_sounds`.
+  ///
+  /// A file that failed to decode falls back to `sound_style`, so a broken path
+  /// never silences the feedback.
+  pub fn play_note(&self, volume: f32, kind: NoteKind, sound_style: SoundStyle, note_sounds: &NoteSoundMap) { self.play_choice(volume, kind, &note_sounds.choice(kind, sound_style), sound_style) }
+
+  /// Plays one explicit [`SoundChoice`], e.g. to audition the sound a button
+  /// would assign.
+  pub fn play_choice(&self, volume: f32, kind: NoteKind, choice: &SoundChoice, style: SoundStyle) {
+    let samples = choice.file().and_then(|path| self.custom_file(path)).unwrap_or_else(|| self.sounds.voice(style).pick(kind == Pass));
+    self.play_voice(samples, volume);
+  }
+
+  /// Decodes `paths` and caches the result, keeping files that are already
+  /// loaded. Bad paths are recorded so the settings page can explain them.
+  pub fn load_sound_files<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+    for path in paths {
+      self.custom.entry(path.to_owned()).or_insert_with(|| match decode_sound_file(path) {
+      Ok(samples) => CustomSound::Ready(samples),
+      Err(error) => CustomSound::Failed(error),
+      });
+    }
+  }
+
+  /// Problem reported for `path`, if any: the file was missing, unreadable or
+  /// could not be decoded.
+  pub fn sound_file_error(&self, path: &str) -> Option<&str> {
+    match self.custom.get(path)? {
+    CustomSound::Ready(_) => None,
+    CustomSound::Failed(error) => Some(error),
+    }
+  }
+
+  fn custom_file(&self, path: &str) -> Option<&Arc<[f32]>> {
+    match self.custom.get(path)? {
+    CustomSound::Ready(samples) => Some(samples),
+    CustomSound::Failed(_) => None,
+    }
+  }
+
+  fn play_voice(&self, samples: &Arc<[f32]>, volume: f32) {
     let Some(sink) = &self.sink else { return };
     let player = Player::connect_new(sink.mixer());
-    player.append(SharedSamples::new(Arc::clone(&self.hit)));
+    player.append(SharedSamples::new(Arc::clone(samples)));
     player.set_volume(volume.clamp(0.0, 1.0));
     player.play();
     player.detach();
@@ -227,16 +272,25 @@ impl AudioEngine {
 
   pub fn error(&self) -> Option<&str> { self.error.as_deref() }
 
-  /// Device-free engine for logic tests: every call is a no-op and
+  /// Device-free engine for logic tests: playback is a no-op and
   /// [`AudioEngine::is_active`] stays false, like a machine without audio.
+  /// Custom sound files still decode, so their errors are testable.
   #[cfg(test)]
-  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, hit: hit_click(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
+  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
 }
 
 /// Uses ffmpeg's `atempo` filter (chained outside 0.5–2.0×) to change tempo
 /// without changing pitch. Input and output are raw interleaved stereo f32.
 fn stretch_audio(stereo: &[f32], rate: f32) -> Result<Vec<f32>, String> {
-  let mut child = Command::new("ffmpeg").args(["-v", "error", "-nostdin", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-af"]).arg(atempo_chain(rate)).args(["-f", "f32le", "-ar", "48000", "-ac", "2", "pipe:1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|error| format!("无法启动 ffmpeg 处理倍速音频：{error}"))?;
+  let mut child = Command::new("ffmpeg")
+    .args(["-v", "error", "-nostdin", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0", "-af"])
+    .arg(atempo_chain(rate))
+    .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "pipe:1"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(|error| format!("无法启动 ffmpeg 处理倍速音频：{error}"))?;
   let Some(mut stdin) = child.stdin.take() else { return Err("无法写入 ffmpeg".into()) };
   // A scoped writer borrows the source samples, avoiding a full copy of the
   // decoded track; the scope joins the thread before returning.
@@ -283,21 +337,158 @@ fn atempo_chain(rate: f32) -> String {
   chain
 }
 
-/// 80 ms stereo click: a bright transient plus a short pitched body.
-fn hit_click() -> Arc<[f32]> {
-  let rate = 48_000.0f32;
-  let frames = (rate * 0.08) as usize;
-  (0..frames)
-    .into_iter()
-    .flat_map(|i| {
-      let t = i as f32 / rate;
-      let body = (std::f32::consts::TAU * 760.0 * t).sin() * (-t * 44.0).exp();
-      let sparkle = (std::f32::consts::TAU * 1_520.0 * t).sin() * (-t * 70.0).exp() * 0.4;
-      let click = (-t * 240.0).exp() * 0.5;
-      let sample = ((body + sparkle + click) * 0.32).clamp(-1.0, 1.0);
-      [sample, sample]
+/// One decoded custom sound file, or the reason it could not be decoded.
+enum CustomSound {
+  Ready(Arc<[f32]>),
+  Failed(String),
+}
+
+/// Decodes an audio file into the 48 kHz stereo buffer every voice shares,
+/// mixed down to mono, resampled to 48 kHz and truncated to
+/// [`MAX_CUSTOM_SECONDS`] so one long file cannot monopolize memory. The
+/// conversion happens here so playback never converts on the audio thread.
+fn decode_sound_file(path: &str) -> Result<Arc<[f32]>, String> {
+  let file = std::fs::File::open(path).map_err(|error| format!("无法打开音效文件：{error}"))?;
+  let decoder = Decoder::new(std::io::BufReader::new(file)).map_err(|error| format!("无法解码音效文件：{error}"))?;
+  let channels = usize::from(decoder.channels().get());
+  let rate = decoder.sample_rate().get();
+  let max_frames = MAX_CUSTOM_SECONDS as usize * SOUND_RATE as usize;
+  let mut samples = Vec::with_capacity(48_000 * 2);
+  // Rodio's resampler can return an empty stream for Vorbis files, so the
+  // source is mixed down first (where rate conversion leaves it untouched) and
+  // converted to 48 kHz afterwards.
+  for frame in decoder.collect::<Vec<f32>>().chunks(channels).take(max_frames) {
+    let mono = frame.iter().sum::<f32>() / channels as f32;
+    samples.extend([mono, mono]);
+  }
+  resample(&samples, rate, SOUND_RATE as u32)
+}
+
+/// Linearly interpolates stereo `samples` from `from` Hz to `to` Hz. Feedback
+/// sounds are short transients, which linear interpolation reproduces well
+/// enough; a same-rate conversion is a plain copy.
+fn resample(samples: &[f32], from: u32, to: u32) -> Result<Arc<[f32]>, String> {
+  if from == to || samples.is_empty() {
+    return Ok(Arc::from(samples));
+  }
+  let frames = samples.len() / 2;
+  let ratio = f64::from(from) / f64::from(to);
+  let output_frames = ((frames as f64) / ratio).round() as usize;
+  let mut output = Vec::with_capacity(output_frames * 2);
+  for out in 0..output_frames {
+    let position = out as f64 * ratio;
+    let index = (position as usize).min(frames - 1);
+    let fraction = (position - index as f64) as f32;
+    let next = (index + 1).min(frames - 1);
+    for channel in 0..2 {
+      let first = samples[index * 2 + channel];
+      let second = samples[next * 2 + channel];
+      output.push(first + (second - first) * fraction);
+    }
+  }
+  Ok(Arc::from(output))
+}
+
+/// Feedback voices for every [`SoundStyle`], rendered once at startup so no
+/// synthesis happens while a note is being judged.
+struct FeedbackSounds([FeedbackVoice; SoundStyle::ALL.len()]);
+
+struct FeedbackVoice {
+  hit: Arc<[f32]>,
+  pass: Arc<[f32]>,
+}
+
+impl FeedbackVoice {
+  /// Full hit voice, or the lighter pass tap.
+  fn pick(&self, pass: bool) -> &Arc<[f32]> { if pass { &self.pass } else { &self.hit } }
+}
+
+impl FeedbackSounds {
+  fn new() -> Self { Self(SoundStyle::ALL.map(|style| FeedbackVoice { hit: Arc::from(render_voice(style, false)), pass: Arc::from(render_voice(style, true)) })) }
+
+  fn voice(&self, style: SoundStyle) -> &FeedbackVoice { &self.0[style.index()] }
+}
+
+/// Feedback samples share the 48 kHz stereo format of [`SharedSamples`].
+const SOUND_RATE: f32 = 48_000.0;
+
+/// Longest custom feedback sound kept; a longer file is truncated.
+const MAX_CUSTOM_SECONDS: u32 = 10;
+
+/// Renders a style's full hit voice or its lighter pass tap.
+fn render_voice(style: SoundStyle, pass: bool) -> Vec<f32> {
+  let sine = |freq: f32, t: f32| (std::f32::consts::TAU * freq * t).sin();
+  match (style, pass) {
+  (SoundStyle::Crisp, false) => render(0.10, 0.55, move |t| sine(1_180.0, t) * (-t * 55.0).exp() + sine(2_360.0, t) * (-t * 90.0).exp() * 0.35 + (-t * 320.0).exp() * 0.45),
+  // High-passed noise burst shaped like the demo track's eighth-note hats.
+  (SoundStyle::Crisp, true) => {
+    let mut noise = Noise::new(0x51ed_2701);
+    let mut previous = 0.0;
+    render(0.05, 0.30, move |t| {
+      let white = noise.next();
+      let high = white - previous * 0.72;
+      previous = white;
+      high * (-t * 38.0).exp()
     })
-    .collect()
+  }
+  (SoundStyle::Classic, false) => render(0.08, 0.55, move |t| (sine(760.0, t) * (-t * 44.0).exp() + sine(1_520.0, t) * (-t * 70.0).exp() * 0.4 + (-t * 240.0).exp() * 0.5) * 0.32),
+  (SoundStyle::Classic, true) => render(0.05, 0.26, move |t| sine(980.0, t) * (-t * 62.0).exp() * 0.55 + sine(1_960.0, t) * (-t * 100.0).exp() * 0.25 + (-t * 340.0).exp() * 0.4),
+  (SoundStyle::Wood, false) => {
+    let mut noise = Noise::new(0x7f4a_7c15);
+    let mut previous = 0.0;
+    render(0.10, 0.60, move |t| {
+      let white = noise.next();
+      let attack = white - previous * 0.6;
+      previous = white;
+      sine(740.0, t) * (-t * 80.0).exp() * 0.7 + sine(1_480.0, t) * (-t * 130.0).exp() * 0.22 + attack * (-t * 420.0).exp() * 0.3
+    })
+  }
+  (SoundStyle::Wood, true) => {
+    let mut noise = Noise::new(0x3c6e_f35f);
+    let mut previous = 0.0;
+    render(0.045, 0.30, move |t| {
+      let white = noise.next();
+      let attack = white - previous * 0.5;
+      previous = white;
+      sine(1_240.0, t) * (-t * 120.0).exp() * 0.6 + sine(2_480.0, t) * (-t * 190.0).exp() * 0.18 + attack * (-t * 500.0).exp() * 0.2
+    })
+  }
+  (SoundStyle::Bell, false) => render(0.22, 0.58, move |t| sine(1_046.5, t) * (-t * 20.0).exp() * 0.6 + sine(1_568.0, t) * (-t * 25.0).exp() * 0.42 + sine(2_093.0, t) * (-t * 32.0).exp() * 0.3 + sine(2_637.0, t) * (-t * 42.0).exp() * 0.18),
+  (SoundStyle::Bell, true) => render(0.075, 0.28, move |t| sine(2_349.3, t) * (-t * 65.0).exp() * 0.55 + sine(3_136.0, t) * (-t * 90.0).exp() * 0.25 + sine(3_951.1, t) * (-t * 120.0).exp() * 0.12),
+  }
+}
+
+/// Renders `seconds` of mono samples into stereo and normalizes the peak to
+/// `peak`, so every style stays inside the mixer's headroom.
+fn render(seconds: f32, peak: f32, mut voice: impl FnMut(f32) -> f32) -> Vec<f32> {
+  let frames = (SOUND_RATE * seconds) as usize;
+  let mut samples = Vec::with_capacity(frames * 2);
+  for frame in 0..frames {
+    let sample = voice(frame as f32 / SOUND_RATE);
+    samples.extend([sample, sample]);
+  }
+  let max = samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+  if max > 1e-6 {
+    let gain = peak / max;
+    for sample in &mut samples {
+      *sample *= gain;
+    }
+  }
+  samples
+}
+
+/// Deterministic white noise for the noisy feedback voices.
+struct Noise(u32);
+
+impl Noise {
+  fn new(seed: u32) -> Self { Self(seed | 1) }
+
+  fn next(&mut self) -> f32 {
+    self.0 ^= self.0 << 13;
+    self.0 ^= self.0 >> 17;
+    self.0 ^= self.0 << 5;
+    (self.0 as f32 / u32::MAX as f32) * 2.0 - 1.0
+  }
 }
 
 impl Default for AudioEngine {
@@ -340,6 +531,162 @@ mod tests {
   fn constant(amplitude: f32, seconds: f32) -> Vec<f32> {
     let frames = (48_000.0 * seconds) as usize;
     vec![amplitude; frames * 2]
+  }
+
+  #[test]
+  fn every_style_has_a_shorter_lighter_pass_voice() {
+    let sounds = FeedbackSounds::new();
+    let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+    let mut previous_hits: Option<&[f32]> = None;
+    for style in SoundStyle::ALL {
+      let voice = sounds.voice(style);
+      assert!(!voice.hit.is_empty() && !voice.pass.is_empty(), "{style:?} must have both voices");
+      assert!(voice.hit.iter().chain(voice.pass.iter()).all(|sample| sample.is_finite() && sample.abs() <= 1.0), "{style:?} must stay finite and unclipped");
+      assert!(voice.pass.len() < voice.hit.len(), "{style:?} pass tap must be shorter than the hit");
+      assert!(peak(&voice.pass) < peak(&voice.hit), "{style:?} pass tap must be lighter than the hit");
+      if let Some(previous) = previous_hits {
+        assert_ne!(previous, &*voice.hit, "{style:?} hit voice must differ from the last style");
+      }
+      previous_hits = Some(&voice.hit);
+    }
+  }
+
+  #[test]
+  fn pass_tap_is_brief_enough_for_dense_charts() {
+    let sounds = FeedbackSounds::new();
+    for style in SoundStyle::ALL {
+      let seconds = sounds.voice(style).pass.len() as f32 / 2.0 / SOUND_RATE;
+      assert!(seconds <= 0.08, "{style:?} pass tap lasts {seconds}s");
+    }
+  }
+
+  /// Writes a deterministic 16-bit PCM WAV so decoding needs no fixture files.
+  fn write_wav(path: &std::path::Path, channels: u16, rate: u32, seconds: f32) {
+    let frames = (rate as f32 * seconds) as u32;
+    let data_len = frames * u32::from(channels) * 2;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + data_len).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16u32.to_le_bytes());
+    bytes.extend(1u16.to_le_bytes());
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(rate.to_le_bytes());
+    bytes.extend((rate * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend((channels * 2).to_le_bytes());
+    bytes.extend(16u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend(data_len.to_le_bytes());
+    for frame in 0..frames {
+      let sample = ((std::f32::consts::TAU * 440.0 * frame as f32 / rate as f32).sin() * 0.4 * i16::MAX as f32) as i16;
+      for _ in 0..channels {
+        bytes.extend(sample.to_le_bytes());
+      }
+    }
+    std::fs::write(path, bytes).unwrap();
+  }
+
+  /// Unique scratch path ending in `extension`. The directory carries the
+  /// descriptive name because the base file name may already contain a dot.
+  fn temp_path(name: &str, extension: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("beatforge-audio-{}-{}", std::process::id(), name));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(format!("sound.{extension}"))
+  }
+
+  #[test]
+  fn custom_sound_files_decode_into_stereo_feedback_samples() {
+    let path = temp_path("stereo", "wav");
+    write_wav(&path, 2, 44_100, 0.25);
+    let samples = decode_sound_file(path.to_str().unwrap()).unwrap();
+    assert_eq!(samples.len() % 2, 0, "decoded samples must stay interleaved stereo");
+    let seconds = samples.len() as f32 / 2.0 / SOUND_RATE;
+    assert!((seconds - 0.25).abs() < 0.01, "decoded {seconds}s");
+    assert!(samples.as_chunks::<2>().0.iter().all(|frame| frame[0] == frame[1]), "a file is mixed down so both channels match");
+    let peak = samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+    assert!(peak > 0.2, "decode must keep the signal, peak {peak}");
+  }
+
+  #[test]
+  fn mono_sound_files_are_duplicated_to_both_channels() {
+    let path = temp_path("mono", "wav");
+    write_wav(&path, 1, 48_000, 0.2);
+    let samples = decode_sound_file(path.to_str().unwrap()).unwrap();
+    assert!(samples.as_chunks::<2>().0.iter().all(|frame| frame[0] == frame[1]), "both channels carry the same mono mix");
+    assert!(samples.iter().any(|sample| *sample != 0.0), "resampling must not silence the file");
+  }
+
+  #[test]
+  fn unreadable_or_undecodable_sound_files_report_an_error() {
+    let missing = std::env::temp_dir().join("beatforge-audio-does-not-exist").join("missing.wav");
+    let error = decode_sound_file(missing.to_str().unwrap()).unwrap_err();
+    assert!(error.contains("无法打开音效文件"), "{error}");
+
+    let junk = std::env::temp_dir().join(format!("beatforge-audio-junk-{}.wav", std::process::id()));
+    std::fs::write(&junk, b"not an audio file at all").unwrap();
+    let error = decode_sound_file(junk.to_str().unwrap()).unwrap_err();
+    assert!(error.contains("无法解码音效文件"), "{error}");
+    let _ = std::fs::remove_file(junk);
+  }
+
+  /// Every format the settings page advertises must decode. MP3 also covers
+  /// the resampling path: the generated source is 44.1 kHz, which is not the
+  /// engine's 48 kHz.
+  #[test]
+  fn advertised_sound_formats_decode() {
+    let formats: [(&str, u16, u32); 4] = [("wav", 2, 48_000), ("flac", 1, 44_100), ("ogg", 2, 44_100), ("mp3", 2, 44_100)];
+    for (format, channels, rate) in formats {
+      let source = temp_path(&format!("format-{format}"), "wav");
+      write_wav(&source, channels, rate, 0.2);
+      let path = if format == "wav" { source.clone() } else { source.with_file_name(format!("converted.{format}")) };
+      if format != "wav" {
+        let converted = Command::new("ffmpeg").args(["-v", "error", "-y", "-i"]).arg(&source).arg("-c:a").arg(if format == "flac" { "flac" } else { "libvorbis" }).arg(&path).status();
+        if !converted.is_ok_and(|status| status.success()) {
+          eprintln!("skipping {format}: ffmpeg cannot encode it here");
+          continue;
+        }
+      }
+      let samples = decode_sound_file(path.to_str().unwrap()).unwrap_or_else(|error| panic!("{format} must decode: {error}"));
+      let seconds = samples.len() as f32 / 2.0 / SOUND_RATE;
+      assert!((seconds - 0.2).abs() < 0.05, "{format} decoded {seconds}s, expected the 0.2s source");
+      let peak = samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
+      assert!(peak > 0.2, "{format} must keep its signal, peak {peak}");
+    }
+  }
+
+  #[test]
+  fn resampling_keeps_the_duration_and_the_pitch() {
+    let source_rate = 44_100u32;
+    let frames = source_rate / 4;
+    let mut sine = Vec::with_capacity(frames as usize * 2);
+    for frame in 0..frames {
+      let sample = (std::f32::consts::TAU * 440.0 * frame as f32 / source_rate as f32).sin() * 0.5;
+      sine.extend([sample, sample]);
+    }
+    let resampled = resample(&sine, source_rate, 48_000).unwrap();
+    let seconds = resampled.len() as f32 / 2.0 / 48_000.0;
+    assert!((seconds - 0.25).abs() < 0.005, "duration changed to {seconds}s");
+    let left: Vec<f32> = resampled.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect();
+    let crossings = left.windows(2).filter(|pair| (pair[0] < 0.0) != (pair[1] < 0.0)).count();
+    let hz = crossings as f32 / 2.0 / (left.len() as f32 / 48_000.0);
+    assert!((hz - 440.0).abs() < 10.0, "estimated pitch {hz} Hz");
+    assert_eq!(&*resample(&sine, 48_000, 48_000).unwrap(), &*sine, "a same-rate conversion is a copy");
+  }
+
+  #[test]
+  fn sound_files_are_decoded_once_and_errors_are_cached() {
+    let path = temp_path("cached", "wav");
+    write_wav(&path, 2, 48_000, 0.1);
+    let path = path.to_str().unwrap();
+    let missing = "/definitely/not/a/sound.wav";
+    let mut audio = AudioEngine::no_output();
+    audio.load_sound_files([path, missing]);
+    assert_eq!(audio.sound_file_error(path), None, "a decoded file reports no error");
+    assert_eq!(audio.sound_file_error("never/assigned.wav"), None);
+    assert!(audio.sound_file_error(missing).is_some_and(|error| error.contains("无法打开")));
+    let cached = Arc::as_ptr(&audio.custom_file(path).unwrap().clone()).cast::<()>();
+    audio.load_sound_files([path]);
+    assert_eq!(Arc::as_ptr(audio.custom_file(path).unwrap()).cast::<()>(), cached, "a decoded file is not decoded twice");
   }
 
   #[test]

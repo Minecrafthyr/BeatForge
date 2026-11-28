@@ -42,7 +42,8 @@ pub enum FpsLimit {
 }
 
 impl FpsLimit {
-  pub const OPTIONS: [(Self, &'static str); 8] = [(Self::Vsync, "垂直同步"), (Self::Unlimited, "不限制"), (Self::Cap30, "30 FPS"), (Self::Cap60, "60 FPS"), (Self::Cap90, "90 FPS"), (Self::Cap120, "120 FPS"), (Self::Cap144, "144 FPS"), (Self::Cap240, "240 FPS")];
+  pub const OPTIONS: [(Self, &'static str); 8] =
+    [(Self::Vsync, "垂直同步"), (Self::Unlimited, "不限制"), (Self::Cap30, "30 FPS"), (Self::Cap60, "60 FPS"), (Self::Cap90, "90 FPS"), (Self::Cap120, "120 FPS"), (Self::Cap144, "144 FPS"), (Self::Cap240, "240 FPS")];
 
   /// Target frame rate, or `None` for vsync / unlimited.
   pub fn cap(self) -> Option<u32> {

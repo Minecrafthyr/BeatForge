@@ -18,8 +18,8 @@ pub use scene::{spawn_effects, sync_appearance, sync_backdrop, sync_lane_entitie
 
 use crate::app::{AppData, Appearance, BackgroundState, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions};
 use crate::audio::AudioEngine;
-use crate::chart::Note;
-use crate::config::{RestartThreshold, Windows};
+use crate::chart::{Note, NoteKind};
+use crate::config::{NoteSoundMap, RestartThreshold, SoundStyle, Windows};
 use crate::input::KeyMode;
 use crate::textures::{Textures, UiFont};
 use crate::video::VideoState;
@@ -196,6 +196,9 @@ pub struct Gameplay {
   pub audio_ok: bool,
   pub autoplay: bool,
   pub hit_sound: bool,
+  pub sound_style: SoundStyle,
+  /// Per-note-kind sound overrides layered over `sound_style`.
+  pub note_sounds: NoteSoundMap,
   /// Judgements below this threshold restart the run immediately.
   pub restart_threshold: RestartThreshold,
   /// Set when a bad judgement requests a fresh run; consumed by
@@ -217,7 +220,9 @@ pub struct Gameplay {
   pub stats: Stats,
   popup: Option<Popup>,
   effects: Vec<(usize, Color)>,
-  sounds_pending: u32,
+  /// Note kinds whose feedback is due this frame, one per judgement.
+  hit_sounds_pending: Vec<NoteKind>,
+  pass_sounds_pending: Vec<NoteKind>,
   capture_sent: bool,
   exit_timer: Option<f32>,
   /// Every key currently held, used by the non-strict association modes.
@@ -237,7 +242,7 @@ impl Gameplay {
     if popup.judgement && !self.appearance.show_hit_names {
       return None;
     }
-    Some((popup.text, popup.color, (popup.timer / 0.55).clamp(0.0, 1.0)))
+    Some((popup.text, popup.color, (popup.timer / 0.4).clamp(0.0, 1.0)))
   }
 
   fn any_key_held(&self) -> bool { !self.held_keys.is_empty() }
@@ -250,7 +255,7 @@ impl Gameplay {
     }
     self.popup = Some(Popup { text: Judgement::Perfect.label(), color: Judgement::Perfect.color(), timer: 1.0, judgement: true });
     self.effects.push((lane, Judgement::Perfect.color()));
-    self.sounds_pending += 1;
+    self.hit_sounds_pending.push(NoteKind::Hit);
   }
 
   /// Key bound to a preview lane, for turning real key presses into test hits.
@@ -268,6 +273,11 @@ impl Gameplay {
   /// Drops in-flight hit effects, e.g. when the appearance page closes.
   pub fn clear_effects(&mut self) { self.effects.clear(); }
 }
+
+/// Decodes custom feedback sound files as soon as they are assigned, so the
+/// settings page can report a bad path and the first judgement after changing
+/// one already plays the right buffer. Runs on every screen, not just gameplay.
+pub fn load_note_sounds(data: Res<AppData>, mut audio: NonSendMut<AudioEngine>) { audio.load_sound_files(data.params.note_sounds.files()); }
 
 /// Starts the post-pause countdown instead of resuming immediately.
 ///
@@ -417,7 +427,10 @@ pub struct HudFps;
 #[derive(Component)]
 pub struct HudShadow(Entity);
 
-pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut font: ResMut<UiFont>, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>) {
+pub fn setup_game(
+  mut commands: Commands, data: Res<AppData>, preview: Res<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut font: ResMut<UiFont>, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>,
+  mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>,
+) {
   let (Some(media), Some(chart)) = (data.media.as_ref(), data.chart.as_ref()) else {
     next.set(Screen::Menu);
     return;
@@ -450,6 +463,8 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
     preview: preview.open && !preview.from_pause,
     autoplay: params.autoplay || (preview.open && !preview.from_pause),
     hit_sound: params.hit_sound,
+    sound_style: params.sound_style,
+    note_sounds: params.note_sounds.clone(),
     restart_threshold: params.restart_threshold,
     restart_pending: false,
     hit_volume: (params.playback_volume() * 0.45).clamp(0.0, 1.0),
@@ -465,7 +480,8 @@ pub fn setup_game(mut commands: Commands, data: Res<AppData>, preview: Res<Previ
     stats: Stats::default(),
     popup: None,
     effects: Vec::new(),
-    sounds_pending: 0,
+    hit_sounds_pending: Vec::new(),
+    pass_sounds_pending: Vec::new(),
     capture_sent: false,
     exit_timer: None,
     held_keys: Vec::new(),
@@ -619,7 +635,23 @@ pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut au
   game.stats.combo = 0;
   let notes = game.notes.len() as u32;
   let best_score = data.song.best().map(|record| record.score);
-  let result = RunResult { title: game.title.clone(), difficulty: game.difficulty, score: game.stats.score, perfect: game.stats.perfect, good: game.stats.good, normal: game.stats.normal, miss: game.stats.miss, max_combo: game.stats.max_combo, notes, accuracy: game.stats.accuracy(), full_combo: game.stats.miss == 0, rate: game.rate, average_offset_ms: game.stats.average_offset_ms(), autoplay: game.autoplay, best_score };
+  let result = RunResult {
+    title: game.title.clone(),
+    difficulty: game.difficulty,
+    score: game.stats.score,
+    perfect: game.stats.perfect,
+    good: game.stats.good,
+    normal: game.stats.normal,
+    miss: game.stats.miss,
+    max_combo: game.stats.max_combo,
+    notes,
+    accuracy: game.stats.accuracy(),
+    full_combo: game.stats.miss == 0,
+    rate: game.rate,
+    average_offset_ms: game.stats.average_offset_ms(),
+    autoplay: game.autoplay,
+    best_score,
+  };
   data.result = Some(result.clone());
   data.result_loop_remaining = if data.params.loop_song { RESULT_LOOP_DELAY } else { 0.0 };
   data.record_result(&result);
@@ -694,6 +726,8 @@ impl Gameplay {
       audio_ok: false,
       autoplay: false,
       hit_sound: false,
+      sound_style: SoundStyle::default(),
+      note_sounds: NoteSoundMap::default(),
       restart_threshold: RestartThreshold::Off,
       restart_pending: false,
       hit_volume: 0.0,
@@ -709,7 +743,8 @@ impl Gameplay {
       stats: Stats::default(),
       popup: None,
       effects: Vec::new(),
-      sounds_pending: 0,
+      hit_sounds_pending: Vec::new(),
+      pass_sounds_pending: Vec::new(),
       capture_sent: false,
       exit_timer: None,
       held_keys: Vec::new(),

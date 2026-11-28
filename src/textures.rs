@@ -46,7 +46,14 @@ impl UiFont {
 }
 
 pub fn setup_assets(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>) {
-  let textures = Textures { pass: images.add(note_glyph(NOTE_SIZE)), hit: images.add(hit_disc(HIT_SIZE)), cap: images.add(hold_cap(HIT_SIZE)), glow: images.add(radial_glow(GLOW_SIZE)), ring: images.add(expanding_ring(RING_SIZE)), background: assets.load("backgrounds/default.jpg") };
+  let textures = Textures {
+    pass: images.add(note_glyph(NOTE_SIZE)),
+    hit: images.add(hit_disc(HIT_SIZE)),
+    cap: images.add(hold_cap(HIT_SIZE)),
+    glow: images.add(radial_glow(GLOW_SIZE)),
+    ring: images.add(expanding_ring(RING_SIZE)),
+    background: assets.load("backgrounds/default.jpg"),
+  };
   commands.insert_resource(textures);
   commands.insert_resource(UiFont::default());
 }

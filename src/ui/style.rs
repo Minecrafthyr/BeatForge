@@ -59,7 +59,9 @@ pub fn setup_egui_style(mut contexts: EguiContexts, mut done: Local<bool>) {
   *done = true;
 }
 
-pub(super) fn tint_color(tint: [f32; 3], alpha: f32) -> egui::Color32 { egui::Color32::from_rgba_unmultiplied((tint[0].clamp(0.0, 1.0) * 255.0) as u8, (tint[1].clamp(0.0, 1.0) * 255.0) as u8, (tint[2].clamp(0.0, 1.0) * 255.0) as u8, (alpha.clamp(0.0, 1.0) * 255.0) as u8) }
+pub(super) fn tint_color(tint: [f32; 3], alpha: f32) -> egui::Color32 {
+  egui::Color32::from_rgba_unmultiplied((tint[0].clamp(0.0, 1.0) * 255.0) as u8, (tint[1].clamp(0.0, 1.0) * 255.0) as u8, (tint[2].clamp(0.0, 1.0) * 255.0) as u8, (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+}
 
 /// Composites black under `color`, so the selected text-contrast mode also
 /// darkens the menu and settings panels behind their labels.

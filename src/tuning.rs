@@ -123,6 +123,8 @@ snapshot_fields! {
   AutoVolume => params.auto_volume,
   DisableVideo => params.disable_video,
   HitSound => params.hit_sound,
+  SoundStyle => params.sound_style,
+  NoteSounds => params.note_sounds,
   LoopSong => params.loop_song,
   RestartThreshold => params.restart_threshold,
   BackgroundPause => params.background_pause,
@@ -328,6 +330,22 @@ mod tests {
     assert_eq!(data.params.lanes_per_channel, 1);
     assert!(data.params.density > density);
     assert_eq!(data.origin(Field::Density), Origin::DefaultChart);
+  }
+
+  #[test]
+  fn note_sound_assignment_switches_layers_as_one_field() {
+    use crate::config::{SoundChoice, SoundStyle};
+    let mut data = fresh();
+    data.params.note_sounds.hit = Some(SoundChoice::Style(SoundStyle::Bell));
+    data.params.note_sounds.pass = Some(SoundChoice::File { path: "tap.wav".into() });
+    data.mark_manual(Field::NoteSounds);
+    assert_eq!(data.origin(Field::NoteSounds), Origin::Manual);
+    data.select_origin(Field::NoteSounds, Origin::Default);
+    assert!(data.params.note_sounds.is_auto());
+    data.select_origin(Field::NoteSounds, Origin::Manual);
+    assert_eq!(data.params.note_sounds.hit, Some(SoundChoice::Style(SoundStyle::Bell)));
+    assert!(!data.params.note_sounds.is_auto());
+    assert_eq!(data.origin(Field::SoundStyle), Origin::Default, "the global style keeps its own layer");
   }
 
   #[test]

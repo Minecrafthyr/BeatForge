@@ -9,12 +9,20 @@ use super::widgets::*;
 use crate::app::{AppData, Appearance, BackgroundFit, FilePicker, HitEffect, LaneColorSet, LaneStyle, PreviewPanel, PreviewSection, Screen, ScreenInfo, TextContrast, VideoResolution};
 use crate::audio::AudioEngine;
 use crate::chart::NoteKind;
-use crate::config::{BandGain, BandGate};
+use crate::config::{BandGain, BandGate, NoteSoundMap, SoundChoice, SoundStyle};
 use crate::game::Gameplay;
 use crate::tuning::{Field, Origin};
 use crate::{background, input};
 
 const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
+
+/// Feedback requests collected while the settings tab is drawn. They are played
+/// after the UI so the immutable audio engine can be borrowed for the whole frame.
+#[derive(Default)]
+struct SoundPreview {
+  /// Play the global style as a hit.
+  style: bool,
+}
 
 #[derive(Clone, Copy)]
 enum ColorKind {
@@ -77,7 +85,10 @@ fn close_preview(data: &mut AppData, panel: &mut PreviewPanel) {
   }
 }
 
-pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, screen_info: Res<ScreenInfo>, audio: NonSend<AudioEngine>, mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>) {
+pub fn preview_ui(
+  mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, screen_info: Res<ScreenInfo>, audio: NonSend<AudioEngine>,
+  mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>,
+) {
   if !panel.open {
     return;
   }
@@ -126,7 +137,8 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
   let background_message = custom.as_deref().and_then(|background| background.message.as_deref());
   let mut close = false;
   let mut restart_progress = false;
-  let mut listen_sound = false;
+  let mut sounds = SoundPreview::default();
+  let mut sound_paths = SoundPathBuffers::default();
 
   if panel.compact {
     egui::Area::new(egui::Id::new("preview-compact")).fixed_pos(egui::pos2(16.0, 16.0)).show(ctx, |ui| {
@@ -145,56 +157,65 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
   } else {
     let screen = ctx.content_rect();
     egui::Area::new(egui::Id::new("beatforge-preview")).fixed_pos(screen.min).order(egui::Order::Foreground).show(ctx, |ui| {
-      egui::Frame::new().fill(overlay_black(tint_color(data.appearance.tint, data.appearance.panel_alpha), contrast_floor(&data.appearance))).inner_margin(egui::Margin::same(16)).corner_radius(egui::CornerRadius::ZERO).stroke(egui::Stroke::new(1.0, tint_color(data.appearance.tint, 0.28))).show(ui, |ui| {
-        ui.set_width(430.0);
-        ui.set_min_height((screen.height() - 32.0).max(200.0));
-        ui.horizontal(|ui| {
-          ui.label(egui::RichText::new("外观与预览").size(22.0).strong().color(ACCENT));
-          let info = ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED));
-          info.on_hover_text("整个画面就是实际游戏的渲染结果：同一套贴图、下落、判定线与 HUD，并使用当前曲目自动演示。修改立即生效；按列键或测试按钮可试打，不会记录成绩。");
-          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("返回").clicked() {
-              close = true;
-            }
-            if ui.button("隐藏").clicked() {
-              panel.compact = true;
-            }
-            let reset = ui.add_enabled(!panel.from_pause, egui::Button::new("重置进度"));
-            let reset = if panel.from_pause { reset.on_disabled_hover_text("暂停中打开预览时不重置进度；返回后可继续游玩") } else { reset.on_hover_text("回到曲目开头重新自动演示；清空本次预览进度与命中特效") };
-            if reset.clicked() {
-              restart_progress = true;
+      egui::Frame::new()
+        .fill(overlay_black(tint_color(data.appearance.tint, data.appearance.panel_alpha), contrast_floor(&data.appearance)))
+        .inner_margin(egui::Margin::same(16))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .stroke(egui::Stroke::new(1.0, tint_color(data.appearance.tint, 0.28)))
+        .show(ui, |ui| {
+          ui.set_width(430.0);
+          ui.set_min_height((screen.height() - 32.0).max(200.0));
+          ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("外观与预览").size(22.0).strong().color(ACCENT));
+            let info = ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED));
+            info.on_hover_text("整个画面就是实际游戏的渲染结果：同一套贴图、下落、判定线与 HUD，并使用当前曲目自动演示。修改立即生效；按列键或测试按钮可试打，不会记录成绩。");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+              if ui.button("返回").clicked() {
+                close = true;
+              }
+              if ui.button("隐藏").clicked() {
+                panel.compact = true;
+              }
+              let reset = ui.add_enabled(!panel.from_pause, egui::Button::new("重置进度"));
+              let reset =
+                if panel.from_pause { reset.on_disabled_hover_text("暂停中打开预览时不重置进度；返回后可继续游玩") } else { reset.on_hover_text("回到曲目开头重新自动演示；清空本次预览进度与命中特效") };
+              if reset.clicked() {
+                restart_progress = true;
+              }
+            });
+          });
+          if panel.from_pause {
+            hint(ui, "暂停中 · 实际游戏画面 · 修改立即应用 · Esc 返回");
+          } else {
+            hint(ui, "实际游戏渲染 · 自动演示当前曲目 · Esc 返回");
+          }
+          ui.add_space(4.0);
+          ui.separator();
+          ui.horizontal_wrapped(|ui| {
+            for (section, label) in PreviewSection::ALL {
+              ui.selectable_value(&mut panel.section, section, egui::RichText::new(label).size(12.0));
             }
           });
+          ui.separator();
+          egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| match panel.section {
+          PreviewSection::Analysis => analysis_tab(ui, &mut data, panel.from_pause),
+          PreviewSection::Interface => interface_tab(ui, &mut data),
+          PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message, screen_info.max_edge),
+          PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
+          PreviewSection::Display => display_tab(ui, &mut data),
+          PreviewSection::Feedback => feedback_tab(ui, &mut data, &mut tests, &mut sounds, &mut sound_paths, audio.as_ref()),
+          });
         });
-        if panel.from_pause {
-          hint(ui, "暂停中 · 实际游戏画面 · 修改立即应用 · Esc 返回");
-        } else {
-          hint(ui, "实际游戏渲染 · 自动演示当前曲目 · Esc 返回");
-        }
-        ui.add_space(4.0);
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-          for (section, label) in PreviewSection::ALL {
-            ui.selectable_value(&mut panel.section, section, egui::RichText::new(label).size(12.0));
-          }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| match panel.section {
-        PreviewSection::Analysis => analysis_tab(ui, &mut data, panel.from_pause),
-        PreviewSection::Interface => interface_tab(ui, &mut data),
-        PreviewSection::Background => background_tab(ui, &mut data, &picker, background_message, screen_info.max_edge),
-        PreviewSection::Lanes => lanes_tab(ui, &mut data, &mut panel),
-        PreviewSection::Display => display_tab(ui, &mut data),
-        PreviewSection::Feedback => feedback_tab(ui, &mut data, &mut tests, &mut listen_sound),
-        });
-      });
     });
   }
 
   if restart_progress && !panel.from_pause {
     // Re-enter the gameplay state so the whole preview run (clock, notes,
-    // audio and video) is rebuilt from the chart's first note. The panel stays
-    // open and keeps its selected section.
+    // audio and video) is rebuilt from the chart's first note. Analysis edits
+    // only mark the chart dirty, so regenerate it first or the restarted run
+    // would keep playing the old chart. The panel stays open and keeps its
+    // selected section.
+    data.ensure_chart();
     panel.listening = None;
     panel.auto_test = false;
     next.set(Screen::Game);
@@ -217,8 +238,8 @@ pub fn preview_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, picker:
   }
 
   let hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
-  if listen_sound {
-    audio.play_hit(hit_volume);
+  if sounds.style {
+    audio.play_choice(hit_volume, NoteKind::Hit, &SoundChoice::Style(data.params.sound_style), data.params.sound_style);
   }
   if let Some(game) = game.as_deref_mut() {
     for lane in tests {
@@ -353,7 +374,7 @@ fn analysis_tab(ui: &mut egui::Ui, data: &mut AppData, from_pause: bool) {
     if gate_changed {
       data.mark_manual(Field::GateBands);
     }
-    hint(ui, "分析选项会改变谱面生成；离开本页后自动重新生成谱面。");
+    hint(ui, "分析选项会改变谱面生成；重置进度或离开本页后自动重新生成谱面。");
   });
 }
 
@@ -548,21 +569,17 @@ fn display_tab(ui: &mut egui::Ui, data: &mut AppData) {
     explain(&response, &TIP_DISABLE_VIDEO);
     manual_on_change(data, Field::DisableVideo, &response);
   });
-  hint(ui, "“开始后淡出信息”会在歌曲开始 4 秒后淡出右上角信息与按键提示。");
   section_separator(ui);
   heading(ui, "玩法");
   play_options_ui(ui, data);
   hint(ui, "以上选项也会在开始界面的“玩法”中出现，并随时保存。");
 }
 
-fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, listen_sound: &mut bool) {
+fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, sounds: &mut SoundPreview, paths: &mut SoundPathBuffers, audio: &AudioEngine) {
   heading(ui, "打击效果");
   ui.horizontal(|ui| {
     if ui.button("测试打击").clicked() {
       tests.push(data.params.total_lanes().clamp(1, 8) / 2);
-    }
-    if ui.button("试听音效").clicked() {
-      *listen_sound = true;
     }
     let info = ui.label(egui::RichText::new("ⓘ").size(12.0).color(MUTED));
     explain(&info, &TIP_HIT_TEST);
@@ -583,6 +600,20 @@ fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, l
     explain(&response, &TIP_HIT_SOUND);
     manual_on_change(data, Field::HitSound, &response);
   });
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::SoundStyle);
+    label_tip(ui, "音效风格", &TIP_SOUND_STYLE);
+    for (style, label) in SoundStyle::OPTIONS {
+      let response = ui.selectable_value(&mut data.params.sound_style, style, label);
+      let tip = Tip { title: "音效风格", detail: style.description(), default: "清脆" };
+      explain(&response, &tip);
+      if response.clicked() {
+        sounds.style = true;
+      }
+      manual_on_change(data, Field::SoundStyle, &response);
+    }
+  });
+  note_sound_editor(ui, data, paths, audio);
   section_separator(ui);
   let lanes = data.params.total_lanes().clamp(1, 8);
   heading(ui, "逐列测试");
@@ -600,7 +631,118 @@ fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, l
       }
     }
   });
-  hint(ui, "测试使用完美判定的金色特效；命中音效关闭时仍可点“试听音效”单独试听。");
+}
+
+/// Per-note-kind feedback sounds: each kind plays the global style, a built-in
+/// style, or a custom audio file. Only the kinds that differ from the global
+/// style are stored, so the whole map shares one settings layer.
+fn note_sound_editor(ui: &mut egui::Ui, data: &mut AppData, paths: &mut SoundPathBuffers, audio: &AudioEngine) {
+  let base = data.params.sound_style;
+  let mut assigned = data.params.note_sounds.clone();
+  ui.horizontal_wrapped(|ui| {
+    source_chip(ui, data, Field::NoteSounds);
+    label_tip(ui, "按音符类型分配", &TIP_NOTE_SOUNDS);
+    if ui.add_enabled(!assigned.is_auto(), egui::Button::new("全部跟随音效风格")).clicked() {
+      assigned = NoteSoundMap::default();
+    }
+  });
+  for kind in KINDS {
+    let current = assigned.get(kind).cloned();
+    let mut choice = current.clone();
+    ui.horizontal(|ui| {
+      ui.label(egui::RichText::new(format!("{}音符", kind.label())).size(12.0).color(TEXT));
+      if ui.selectable_label(choice.is_none(), "默认").on_hover_text(format!("使用“{}”", base.label())).clicked() {
+        choice = None;
+      }
+      for style in SoundStyle::ALL {
+        if ui.selectable_label(choice == Some(SoundChoice::Style(style)), style.label()).clicked() {
+          choice = Some(SoundChoice::Style(style));
+        }
+      }
+      let keep_path = choice.as_ref().and_then(SoundChoice::file).map(str::to_owned);
+      let chosen = choice.clone();
+      let label = match chosen.as_ref().and_then(SoundChoice::file) {
+      Some(path) => sound_choice_label(&SoundChoice::File { path: path.to_owned() }),
+      None => "音频文件…".to_owned(),
+      };
+      let response = ui.selectable_label(matches!(choice, Some(SoundChoice::File { .. })), label).on_hover_text("使用一个音频文件作为该音符类型的打击音，在下方填写路径");
+      explain(&response, &TIP_SOUND_PATH);
+      if response.clicked() {
+        choice = Some(SoundChoice::File { path: keep_path.unwrap_or_default() });
+      }
+    });
+    if choice != current {
+      assigned.set(kind, choice.filter(|choice| !choice.is_file() || choice.file().is_some()));
+    }
+    if let Some(SoundChoice::File { path }) = assigned.get(kind) {
+      sound_path_row(ui, data, paths, kind, path, audio);
+    }
+  }
+  if assigned != data.params.note_sounds {
+    data.params.note_sounds = assigned;
+    data.mark_manual(Field::NoteSounds);
+  }
+}
+
+/// Every note kind, in the order the page lists them.
+const KINDS: [NoteKind; 3] = [NoteKind::Pass, NoteKind::Hit, NoteKind::Hold];
+
+/// Label for an assigned sound: a style name, or the custom file's name.
+fn sound_choice_label(choice: &SoundChoice) -> String {
+  match choice {
+  SoundChoice::Style(style) => style.label().to_owned(),
+  SoundChoice::File { path } => std::path::Path::new(path.trim()).file_name().map_or_else(|| "（未选择文件）".to_owned(), |name| format!("文件 · {}", name.to_string_lossy())),
+  }
+}
+
+/// Committed path-field text per note kind, so the edit box always matches the
+/// assigned file and a lost focus never leaves a stale draft behind.
+#[derive(Default)]
+struct SoundPathBuffers([String; 3]);
+
+impl SoundPathBuffers {
+  fn get_mut(&mut self, kind: NoteKind) -> &mut String {
+    let index = match kind {
+    NoteKind::Pass => 0,
+    NoteKind::Hit => 1,
+    NoteKind::Hold => 2,
+    };
+    &mut self.0[index]
+  }
+}
+
+/// The path field and audition button of one kind assigned to a custom file.
+fn sound_path_row(ui: &mut egui::Ui, data: &mut AppData, paths: &mut SoundPathBuffers, kind: NoteKind, path: &str, audio: &AudioEngine) {
+  let draft = paths.get_mut(kind);
+  if draft != path {
+    draft.clone_from(&path.to_owned());
+  }
+  ui.horizontal(|ui| {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("路径").size(11.5).color(MUTED));
+    let response = ui.add_sized([ui.available_width() - 56.0, 20.0], egui::TextEdit::singleline(draft).hint_text("音效文件路径"));
+    explain(&response, &TIP_SOUND_PATH);
+    let entered = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    if response.lost_focus() || entered {
+      let choice = (!draft.trim().is_empty()).then(|| SoundChoice::File { path: draft.trim().to_owned() });
+      data.params.note_sounds.set(kind, choice);
+      data.mark_manual(Field::NoteSounds);
+      response.surrender_focus();
+    }
+    if ui.button("试听").on_hover_text("播放该音符类型当前的音效").clicked() {
+      let choice = data.params.note_sounds.choice(kind, data.params.sound_style);
+      let volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
+      audio.play_choice(volume, kind, &choice, data.params.sound_style);
+    }
+  });
+  ui.horizontal(|ui| {
+    ui.add_space(8.0);
+    match (audio.sound_file_error(path), path.is_empty()) {
+    (Some(error), _) => hint(ui, format!("⚠ {error}")),
+    (None, true) => hint(ui, "文件为空，将跟随“音效风格”。"),
+    (None, false) => hint(ui, "支持 WAV / FLAC / OGG / MP3 / M4A；无法解码时改用“音效风格”。"),
+    };
+  });
 }
 
 fn lane_color_editor(ui: &mut egui::Ui, data: &mut AppData, kind: ColorKind) {

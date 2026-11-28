@@ -89,6 +89,125 @@ impl RestartThreshold {
   }
 }
 
+/// Timbre of the short feedback sounds layered over the song. Every style has a
+/// fuller hit voice and a lighter, crisper pass voice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundStyle {
+  /// Bright transient and high-passed tick, close to the demo track's hats.
+  #[default]
+  Crisp,
+  /// The original synthesized click.
+  Classic,
+  /// Short resonant woodblock.
+  Wood,
+  /// Pitched metallic ping.
+  Bell,
+}
+
+impl SoundStyle {
+  pub const ALL: [Self; 4] = [Self::Crisp, Self::Classic, Self::Wood, Self::Bell];
+  pub const OPTIONS: [(Self, &'static str); 4] = [(Self::Crisp, "清脆"), (Self::Classic, "经典"), (Self::Wood, "木质"), (Self::Bell, "铃音")];
+
+  pub const fn label(self) -> &'static str {
+    match self {
+    Self::Crisp => "清脆",
+    Self::Classic => "经典",
+    Self::Wood => "木质",
+    Self::Bell => "铃音",
+    }
+  }
+
+  pub const fn description(self) -> &'static str {
+    match self {
+    Self::Crisp => "明亮短促的打击音，经过音符是类似演示曲节拍的高频轻击",
+    Self::Classic => "最初版本的电子点击音，经过音符更轻更短",
+    Self::Wood => "木鱼般的温暖短音，经过音符音高更高",
+    Self::Bell => "带金属泛音的铃声，经过音符是一声轻脆的提示",
+    }
+  }
+
+  pub const fn index(self) -> usize {
+    match self {
+    Self::Crisp => 0,
+    Self::Classic => 1,
+    Self::Wood => 2,
+    Self::Bell => 3,
+    }
+  }
+}
+
+/// The feedback sound one note kind plays: a built-in [`SoundStyle`] or the
+/// audio file at `path`. Serializes as a bare style name (`"wood"`) or as
+/// `{"path": "..."}`, so the file form is easy to write by hand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SoundChoice {
+  /// Plays the chosen style.
+  Style(SoundStyle),
+  /// Plays the audio file at `path`; a whitespace-only path falls back to the
+  /// default style, so it never selects silence.
+  File { path: String },
+}
+
+impl SoundChoice {
+  /// The path of a custom sound file, trimmed, or `None` for a built-in style.
+  pub fn file(&self) -> Option<&str> {
+    match self {
+    Self::Style(_) => None,
+    Self::File { path } => Some(path.trim()).filter(|path| !path.is_empty()),
+    }
+  }
+
+  pub fn is_file(&self) -> bool { self.file().is_some() }
+}
+
+impl Default for SoundChoice {
+  fn default() -> Self { Self::Style(SoundStyle::default()) }
+}
+
+impl From<SoundStyle> for SoundChoice {
+  fn from(style: SoundStyle) -> Self { Self::Style(style) }
+}
+
+/// Feedback sound per note kind. `None` inherits [`Params::sound_style`], so
+/// only the kinds the player assigned take part in the settings layers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteSoundMap {
+  pub pass: Option<SoundChoice>,
+  pub hit: Option<SoundChoice>,
+  pub hold: Option<SoundChoice>,
+}
+
+impl NoteSoundMap {
+  /// Sound assigned to one kind, or `None` when it follows the global style.
+  pub fn get(&self, kind: crate::chart::NoteKind) -> Option<&SoundChoice> {
+    use crate::chart::NoteKind::*;
+    match kind {
+    Pass => self.pass.as_ref(),
+    Hit => self.hit.as_ref(),
+    Hold => self.hold.as_ref(),
+    }
+  }
+
+  pub fn set(&mut self, kind: crate::chart::NoteKind, choice: Option<SoundChoice>) {
+    use crate::chart::NoteKind::*;
+    match kind {
+    Pass => self.pass = choice,
+    Hit => self.hit = choice,
+    Hold => self.hold = choice,
+    }
+  }
+
+  /// Sound one kind plays after falling back to `base`.
+  pub fn choice(&self, kind: crate::chart::NoteKind, base: SoundStyle) -> SoundChoice { self.get(kind).cloned().unwrap_or(SoundChoice::Style(base)) }
+
+  pub fn is_auto(&self) -> bool { self.pass.is_none() && self.hit.is_none() && self.hold.is_none() }
+
+  /// Every custom sound file used by the map.
+  pub fn files(&self) -> impl Iterator<Item = &str> { [&self.pass, &self.hit, &self.hold].into_iter().flatten().filter_map(SoundChoice::file) }
+}
+
 /// All user-facing knobs. Difficulty presets overwrite the automatic fields;
 /// the manual fields are intentionally never touched by [`crate::difficulty`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,8 +236,12 @@ pub struct Params {
   pub auto_volume: bool,
   pub disable_video: bool,
   pub autoplay: bool,
-  /// Play a short click whenever a note is judged as hit.
+  /// Play a short feedback sound whenever a hit or pass note is collected.
   pub hit_sound: bool,
+  /// Timbre of the hit and pass feedback sounds.
+  pub sound_style: SoundStyle,
+  /// Per-note-kind feedback sounds; kinds left empty follow `sound_style`.
+  pub note_sounds: NoteSoundMap,
   /// Automatically replay the song after a short result pause instead of
   /// waiting for the player to start the next run.
   pub loop_song: bool,
@@ -139,7 +262,33 @@ pub struct Params {
 
 impl Default for Params {
   fn default() -> Self {
-    let mut p = Self { difficulty: 5, merge_channels: 2, lanes_per_channel: 2, note_speed: 790.0, leniency_scale: 1.0, rate: 1.0, leniency_mult: 1.0, note_speed_mult: 1.0, hit_offset_ms: 0.0, note_size_mult: 1.0, volume: 1.0, auto_volume: true, disable_video: false, autoplay: false, hit_sound: true, loop_song: false, restart_threshold: RestartThreshold::Off, background_pause: false, key_mode: KeyMode::Strict, density: 3.1, hold_ratio: 0.228, gain_bands: Vec::new(), gate_bands: Vec::new() };
+    let mut p = Self {
+      difficulty: 5,
+      merge_channels: 2,
+      lanes_per_channel: 2,
+      note_speed: 790.0,
+      leniency_scale: 1.0,
+      rate: 1.0,
+      leniency_mult: 1.0,
+      note_speed_mult: 1.0,
+      hit_offset_ms: 0.0,
+      note_size_mult: 1.0,
+      volume: 1.0,
+      auto_volume: true,
+      disable_video: false,
+      autoplay: false,
+      hit_sound: true,
+      sound_style: SoundStyle::default(),
+      note_sounds: NoteSoundMap::default(),
+      loop_song: false,
+      restart_threshold: RestartThreshold::Off,
+      background_pause: false,
+      key_mode: KeyMode::Strict,
+      density: 3.1,
+      hold_ratio: 0.228,
+      gain_bands: vec![],
+      gate_bands: vec![],
+    };
     p.gain_bands = default_gain_bands();
     p.gate_bands = default_gate_bands();
     let difficulty = p.difficulty;
@@ -193,9 +342,10 @@ pub struct Windows {
 /// background switch and gives it a non-empty bundled default. Version 3
 /// replaced the single note-kind colors with per-kind color sets that can
 /// follow lanes, use one solid color, or override individual lanes. Version 4
-/// added the background fit and maximum decode resolution options; both default
-/// through serde, so older files need no rewriting.
-pub const SETTINGS_VERSION: u32 = 4;
+/// added the background fit and maximum decode resolution options. Version 5
+/// added the feedback sound style. These fields default through serde, so older
+/// files need no rewriting.
+pub const SETTINGS_VERSION: u32 = 5;
 
 /// How many previously opened files the "past charts" panel remembers.
 pub const RECENT_LIMIT: usize = 20;
@@ -468,6 +618,65 @@ mod tests {
     assert!(decoded.params.loop_song);
     assert_eq!(decoded.params.restart_threshold, RestartThreshold::Good);
     assert!(!decoded.params.background_pause);
+  }
+
+  #[test]
+  fn sound_style_round_trips_and_defaults_to_crisp() {
+    let p = Params { sound_style: SoundStyle::Bell, ..Params::default() };
+    assert_eq!(Params::default().sound_style, SoundStyle::Crisp);
+    let decoded: Params = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(decoded.sound_style, SoundStyle::Bell);
+    let old: Params = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.sound_style, SoundStyle::Crisp);
+  }
+
+  #[test]
+  fn note_sound_map_serializes_styles_and_files_compactly() {
+    let mut map = NoteSoundMap::default();
+    map.hit = Some(SoundChoice::Style(SoundStyle::Wood));
+    map.pass = Some(SoundChoice::File { path: "sounds/tap.wav".into() });
+    let text = serde_json::to_string(&map).unwrap();
+    assert!(text.contains(r#""hit":"Wood""#) || text.contains(r#""hit":"wood""#), "{text}");
+    assert!(text.contains(r#""pass":{"path":"sounds/tap.wav"}"#), "{text}");
+    assert_eq!(serde_json::from_str::<NoteSoundMap>(&text).unwrap(), map);
+  }
+
+  #[test]
+  fn missing_note_sounds_default_to_following_the_global_style() {
+    let decoded: Params = serde_json::from_str(r#"{"sound_style":"Bell"}"#).unwrap();
+    assert!(decoded.note_sounds.is_auto());
+    assert_eq!(decoded.note_sounds.choice(crate::chart::NoteKind::Hold, decoded.sound_style), SoundChoice::Style(SoundStyle::Bell));
+  }
+
+  #[test]
+  fn blank_sound_paths_never_select_a_file() {
+    let blank = SoundChoice::File { path: "  ".into() };
+    assert_eq!(blank.file(), None);
+    assert!(!blank.is_file());
+    let mut map = NoteSoundMap::default();
+    map.set(crate::chart::NoteKind::Pass, Some(blank));
+    assert!(map.files().next().is_none());
+  }
+
+  #[test]
+  fn note_sound_overrides_are_per_kind_and_fall_back_to_the_base_style() {
+    use crate::chart::NoteKind::*;
+    let mut map = NoteSoundMap::default();
+    map.set(Hold, Some(SoundChoice::File { path: "hold.wav".into() }));
+    assert_eq!(map.choice(Hold, SoundStyle::Crisp), SoundChoice::File { path: "hold.wav".into() });
+    assert_eq!(map.choice(Hit, SoundStyle::Crisp), SoundChoice::Style(SoundStyle::Crisp));
+    assert_eq!(map.get(Pass), None);
+    map.set(Hold, None);
+    assert!(map.is_auto());
+  }
+
+  #[test]
+  fn note_sounds_round_trip_through_settings() {
+    let mut p = Params::default();
+    p.note_sounds.hit = Some(SoundChoice::Style(SoundStyle::Bell));
+    p.note_sounds.hold = Some(SoundChoice::File { path: "sounds/hold.flac".into() });
+    let decoded: Params = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(decoded.note_sounds, p.note_sounds);
   }
 
   #[test]

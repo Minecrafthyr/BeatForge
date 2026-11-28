@@ -29,7 +29,11 @@ fn main() {
   app
     .insert_resource(ClearColor(Color::NONE))
     .insert_resource(FrameBench::default())
-    .add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string_lossy().into_owned(), ..default() }).set(WindowPlugin { primary_window: Some(Window { title: "BeatForge".into(), resolution: WindowResolution::new(1280, 800), resizable: true, transparent: true, ..default() }), ..default() }))
+    .add_plugins(
+      DefaultPlugins
+        .set(AssetPlugin { file_path: asset_root.to_string_lossy().into_owned(), ..default() })
+        .set(WindowPlugin { primary_window: Some(Window { title: "BeatForge".into(), resolution: WindowResolution::new(1280, 800), resizable: true, transparent: true, ..default() }), ..default() }),
+    )
     .add_plugins(EguiPlugin::default())
     .insert_resource(options.clone())
     .insert_resource(AppData::new(&options))
@@ -52,6 +56,7 @@ fn main() {
     .add_systems(First, app::update_background_state)
     .add_systems(PreUpdate, (app::update_fps, app::update_screen_info))
     .add_systems(Update, (app::poll_load, app::poll_picker, app::handle_drops, app::persist_settings.run_if(app::settings_need_sync), app::sync_background_update_mode, apply_window_settings))
+    .add_systems(Update, game::load_note_sounds)
     // Ordered after the gameplay input/clock systems so the wallpaper frame
     // clock sees this frame's pause state and freezes behind the pause screen
     // instead of animating on. The song video follows the same `Gameplay` state
@@ -108,7 +113,10 @@ fn menu_capture(time: Res<Time>, options: Res<StartOptions>, mut commands: Comma
   }
 }
 
-fn preview_capture(time: Res<Time>, options: Res<StartOptions>, mut data: ResMut<app::AppData>, mut preview: ResMut<app::PreviewPanel>, mut next: ResMut<NextState<Screen>>, mut state: Local<(f32, bool, bool, bool)>, mut commands: Commands, mut exit: MessageWriter<AppExit>) {
+fn preview_capture(
+  time: Res<Time>, options: Res<StartOptions>, mut data: ResMut<app::AppData>, mut preview: ResMut<app::PreviewPanel>, mut next: ResMut<NextState<Screen>>, mut state: Local<(f32, bool, bool, bool)>, mut commands: Commands,
+  mut exit: MessageWriter<AppExit>,
+) {
   let Some(path) = &options.capture_preview else { return };
   state.0 += time.delta_secs();
   if !state.1 && state.0 > 3.0 && !data.is_loading() && data.media.is_some() {

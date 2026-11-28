@@ -79,14 +79,31 @@ pub struct LaneKeyLabel(usize);
 
 fn text_hud<M: Component>(commands: &mut Commands, font: &UiFont, marker: M, content: impl Into<String>, size: f32, x: f32, y: f32, color: Color, anchor: Anchor) {
   let content = content.into();
-  let mut entity = commands.spawn((Text2d::new(content.clone()), TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() }, TextColor(color), anchor, TextLayout::new(Justify::Center, LineBreak::NoWrap), Transform::from_xyz(x, y, 20.0), marker, GameEntity));
+  let mut entity = commands.spawn((
+    Text2d::new(content.clone()),
+    TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() },
+    TextColor(color),
+    anchor,
+    TextLayout::new(Justify::Center, LineBreak::NoWrap),
+    Transform::from_xyz(x, y, 20.0),
+    marker,
+    GameEntity,
+  ));
   // Both contrast options stay alive and are faded in by `update_hud`, so the
   // appearance page can switch text contrast without rebuilding the HUD.
   let parent = entity.id();
   entity.with_children(|parent_commands| {
     // A child text sprite at a lower z is guaranteed to stay behind the
     // glyphs, unlike the built-in Text2dShadow which can sort on top.
-    parent_commands.spawn((Text2d::new(content), TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() }, TextColor(Color::srgba(0.0, 0.0, 0.0, 0.0)), anchor, TextLayout::new(Justify::Center, LineBreak::NoWrap), Transform::from_xyz(size * 0.05, -size * 0.05, -0.5), HudShadow(parent)));
+    parent_commands.spawn((
+      Text2d::new(content),
+      TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() },
+      TextColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
+      anchor,
+      TextLayout::new(Justify::Center, LineBreak::NoWrap),
+      Transform::from_xyz(size * 0.05, -size * 0.05, -0.5),
+      HudShadow(parent),
+    ));
   });
   entity.insert(TextBackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.0)));
 }
@@ -213,7 +230,14 @@ pub fn update_notes(mut commands: Commands, game: Res<Gameplay>, mut notes: Quer
   }
 }
 
-pub fn update_hud(time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>, mut hud: Query<(Entity, &mut Text2d, &mut TextColor, Option<&HudScore>, Option<&HudAccuracy>, Option<&HudCombo>, Option<&HudCountdown>, Option<&HudProgress>, Option<&HudFps>, Option<&LaneKeyLabel>, Option<&mut TextBackgroundColor>), Without<HudShadow>>, mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>, mut parents: Local<HashMap<Entity, f32>>, mut value: Local<String>) {
+pub fn update_hud(
+  time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>,
+  mut hud: Query<
+    (Entity, &mut Text2d, &mut TextColor, Option<&HudScore>, Option<&HudAccuracy>, Option<&HudCombo>, Option<&HudCountdown>, Option<&HudProgress>, Option<&HudFps>, Option<&LaneKeyLabel>, Option<&mut TextBackgroundColor>),
+    Without<HudShadow>,
+  >,
+  mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>, mut parents: Local<HashMap<Entity, f32>>, mut value: Local<String>,
+) {
   if let Some(popup) = &mut game.popup {
     popup.timer -= time.delta_secs();
     if popup.timer <= 0.0 {
@@ -288,7 +312,10 @@ fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
 /// once more to replace the frame that went stale while nothing was presented.
 pub(super) fn should_update_video(inactive: bool, catching_up: bool) -> bool { !inactive || catching_up }
 
-pub fn update_video(background: Res<BackgroundState>, screen: Res<ScreenInfo>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>, projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>, mut commands: Commands) {
+pub fn update_video(
+  background: Res<BackgroundState>, screen: Res<ScreenInfo>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>,
+  projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>, mut commands: Commands,
+) {
   // The video follows the song clock, which is frozen on the pause screen, the
   // pause-opened settings/preview pages, the post-pause countdown and the
   // results screen. `game.time` alone is negative during the intro countdown
@@ -321,6 +348,8 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
   let lane_count = game.lanes.len();
   game.key_mode = data.params.key_mode;
   game.hit_sound = data.params.hit_sound;
+  game.sound_style = data.params.sound_style;
+  game.note_sounds.clone_from(&data.params.note_sounds);
   game.restart_threshold = data.params.restart_threshold;
   game.autoplay = data.params.autoplay || game.preview;
   game.hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
@@ -366,7 +395,10 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
 
 /// Keeps lane backgrounds, receptors and key hints in sync with the three
 /// separately configurable color categories.
-pub fn sync_lane_entities(data: Res<AppData>, game: Res<Gameplay>, mut backgrounds: Query<(&LaneBackground, &mut Sprite), Without<LaneReceptor>>, mut receptors: Query<(&LaneReceptor, &mut Sprite), Without<LaneBackground>>, mut labels: Query<(&LaneKeyLabel, &mut Text2d, &mut TextColor)>) {
+pub fn sync_lane_entities(
+  data: Res<AppData>, game: Res<Gameplay>, mut backgrounds: Query<(&LaneBackground, &mut Sprite), Without<LaneReceptor>>, mut receptors: Query<(&LaneReceptor, &mut Sprite), Without<LaneBackground>>,
+  mut labels: Query<(&LaneKeyLabel, &mut Text2d, &mut TextColor)>,
+) {
   let lane_count = game.lanes.len();
   let style = data.appearance.lane_style;
   let lane_alpha = data.appearance.lane_alpha.clamp(0.0, 1.0);

@@ -37,7 +37,7 @@ const CUSTOM_HEIGHT: u32 = 720;
 const CUSTOM_FPS: f32 = 30.0;
 /// Frames the wallpaper decoder may buffer. A wallpaper only needs the newest
 /// frame, so keeping the queue shallow saves one full RGBA frame per slot.
-const FRAME_QUEUE: usize = 2;
+const FRAME_QUEUE: usize = 3;
 
 #[derive(Component)]
 pub struct DefaultBackground;
@@ -68,7 +68,11 @@ pub fn is_bundled_default(path: &str) -> bool {
 /// Spawns the bundled background sprite once; the image itself streams in via
 /// the asset server. Custom backgrounds live in [`CustomBackground`].
 pub fn spawn_background(mut commands: Commands, textures: Res<Textures>) {
-  commands.spawn((Sprite { image: textures.background.clone(), custom_size: Some(IMAGE_SIZE), color: Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS), ..default() }, Transform::from_xyz(0.0, 0.0, BACKGROUND_Z), DefaultBackground));
+  commands.spawn((
+    Sprite { image: textures.background.clone(), custom_size: Some(IMAGE_SIZE), color: Color::srgb(BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS, BACKGROUND_BRIGHTNESS), ..default() },
+    Transform::from_xyz(0.0, 0.0, BACKGROUND_Z),
+    DefaultBackground,
+  ));
   commands.spawn((Sprite::from_color(Color::BLACK, Vec2::splat(10_000.0)), Transform::from_xyz(0.0, 0.0, LETTERBOX_Z), Visibility::Hidden, Letterbox));
 }
 
@@ -107,7 +111,10 @@ fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
 /// has produced a frame. Also toggles the letterbox bars used by contain mode. The video test uses the live decoder rather than the
 /// last presented frame: a paused song keeps its frozen video frame on screen,
 /// and the cover art must not flash in behind it.
-pub fn update_background(data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), (With<DefaultBackground>, Without<Letterbox>)>, mut letterboxes: Query<&mut Visibility, (With<Letterbox>, Without<DefaultBackground>)>) {
+pub fn update_background(
+  data: Res<AppData>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, custom: NonSend<CustomBackground>, mut backgrounds: Query<(&mut Sprite, &mut Visibility), (With<DefaultBackground>, Without<Letterbox>)>,
+  mut letterboxes: Query<&mut Visibility, (With<Letterbox>, Without<DefaultBackground>)>,
+) {
   let area = camera_area(&projections);
   let fit = data.appearance.background_fit;
   let enabled = is_bundled_default(&data.appearance.background_path) && !video.playing() && !custom.show();
@@ -183,7 +190,9 @@ impl CustomBackground {
     // The first decoded frame fills this texture; allocating a zeroed frame
     // here would only double the startup memory for a large wallpaper.
     let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
-    let sprite = commands.spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite)).id();
+    let sprite = commands
+      .spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite))
+      .id();
     self.active = Some(ActiveBackground { child, frames, texture, sprite, size, next_index: 0, visible: false });
     self.elapsed = 0.0;
     self.message = None;
@@ -239,7 +248,10 @@ fn animation_delta(wall: f32, game: Option<&Gameplay>) -> f32 { if game.is_some_
 /// Applies the configured background path and advances the custom frame stream.
 /// The loop follows the same clock as the gameplay video: it keeps running on
 /// the menus and results but freezes while a paused song is on screen.
-pub fn update_custom_background(time: Res<Time>, background: Res<BackgroundState>, data: Res<AppData>, screen: Res<ScreenInfo>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut custom: NonSendMut<CustomBackground>, mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>) {
+pub fn update_custom_background(
+  time: Res<Time>, background: Res<BackgroundState>, data: Res<AppData>, screen: Res<ScreenInfo>, projections: Query<&Projection, With<Camera2d>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut custom: NonSendMut<CustomBackground>,
+  mut commands: Commands, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<CustomBackgroundSprite>>,
+) {
   if background.inactive {
     return;
   }

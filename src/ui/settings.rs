@@ -21,7 +21,9 @@ struct DetailedResult {
   reset: bool,
 }
 
-pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut settings: ResMut<SettingsPanel>, preview: Res<PreviewPanel>, windows: Query<&Window, With<PrimaryWindow>>, fps: Option<Res<FpsCounter>>, config: Option<Res<crate::app::ConfigSync>>) {
+pub fn settings_ui(
+  mut contexts: EguiContexts, mut data: ResMut<AppData>, mut settings: ResMut<SettingsPanel>, preview: Res<PreviewPanel>, windows: Query<&Window, With<PrimaryWindow>>, fps: Option<Res<FpsCounter>>, config: Option<Res<crate::app::ConfigSync>>,
+) {
   if !settings.open || preview.open {
     return;
   }
@@ -41,30 +43,34 @@ pub fn settings_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut se
   let mut reset_requested = false;
   let mut first = true;
 
-  egui::Window::new("beatforge-detail").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(760.0, 650.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
-    ui.set_min_height(650.0);
-    ui.horizontal(|ui| {
-      ui.label(egui::RichText::new("选项").size(22.0).strong().color(ACCENT));
-      ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED)).on_hover_text("每个选项旁的小标签显示它的继承来源（默认设置 / 默认谱面 / 谱面设置 / 手动设置）；点击标签即可切换。分析、外观、音符列与命中反馈已移到“外观与预览”，谱面设置与游玩历史已移到“谱面信息”。");
-      if from_pause {
-        ui.label(egui::RichText::new("暂停中 · 倍速不可用").size(11.0).color(MUTED));
-      } else {
-        ui.label(egui::RichText::new("Esc 返回").size(11.0).color(MUTED));
-      }
-      ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button("返回").clicked() {
-          close = true;
+  egui::Window::new("beatforge-detail").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(760.0, 650.0)).frame(panel_frame(&data.appearance)).show(
+    ctx,
+    |ui| {
+      ui.set_min_height(650.0);
+      ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("选项").size(22.0).strong().color(ACCENT));
+        ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED))
+          .on_hover_text("每个选项旁的小标签显示它的继承来源（默认设置 / 默认谱面 / 谱面设置 / 手动设置）；点击标签即可切换。分析、外观、音符列与命中反馈已移到“外观与预览”，谱面设置与游玩历史已移到“谱面信息”。");
+        if from_pause {
+          ui.label(egui::RichText::new("暂停中 · 倍速不可用").size(11.0).color(MUTED));
+        } else {
+          ui.label(egui::RichText::new("Esc 返回").size(11.0).color(MUTED));
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+          if ui.button("返回").clicked() {
+            close = true;
+          }
+        });
       });
-    });
-    ui.add_space(4.0);
-    ui.separator();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(556.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-      let result = detailed_ui(ui, &mut data, fps.as_deref(), config.as_deref().and_then(|sync| sync.error.as_deref()), from_pause, &mut first);
-      close |= result.close;
-      reset_requested |= result.reset;
-    });
-  });
+      ui.add_space(4.0);
+      ui.separator();
+      egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(556.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+        let result = detailed_ui(ui, &mut data, fps.as_deref(), config.as_deref().and_then(|sync| sync.error.as_deref()), from_pause, &mut first);
+        close |= result.close;
+        reset_requested |= result.reset;
+      });
+    },
+  );
 
   if reset_requested {
     settings.confirm_reset = true;

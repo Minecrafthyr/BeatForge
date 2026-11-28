@@ -19,9 +19,15 @@ pub fn judge_autoplay(mut game: ResMut<Gameplay>) {
     NoteState::Pending if game.time >= note.time => match note.kind {
     Hit => award_note(&mut game, index, Judgement::Perfect),
     Hold => game.notes[index].state = NoteState::Hold { quality: Judgement::Perfect, auto: true, key: None },
-    Pass => {}
+    Pass => {
+      game.notes[index].state = NoteState::Pass { started: game.time, hit: false };
+      hit_pass(&mut game, index);
+    }
     },
     NoteState::Hold { auto: true, .. } if game.time >= note.end() => award_note(&mut game, index, Judgement::Perfect),
+    // The real-play path retires faded pass notes in `resolve_notes`, which the
+    // preview skips; do it here so autoplay leaves no stuck pass state.
+    NoteState::Pass { started, hit: true } if game.time - started > PASS_FADE => game.notes[index].state = NoteState::Done,
     _ => {}
     }
   }
@@ -145,8 +151,9 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   game.stats.add(Judgement::Perfect);
   game.notes[index].state = NoteState::Pass { started, hit: true };
   game.popup = Some(Popup { text: Judgement::Perfect.label(), color: Judgement::Perfect.color(), timer: 1.0, judgement: true });
-  game.effects.push((game.notes[index].note.lane, Judgement::Perfect.color()));
-  game.sounds_pending += 1;
+  let note = game.notes[index].note;
+  game.effects.push((note.lane, Judgement::Perfect.color()));
+  game.pass_sounds_pending.push(note.kind);
   check_restart_threshold(game, Judgement::Perfect);
 }
 
@@ -160,25 +167,32 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   game.popup = Some(Popup { text: judgement.label(), color: judgement.color(), timer: 1.0, judgement: true });
   game.effects.push((lane, judgement.color()));
   if judgement != Judgement::Miss {
-    game.sounds_pending += 1;
+    game.hit_sounds_pending.push(game.notes[index].note.kind);
   }
   check_restart_threshold(game, judgement);
 }
 
-/// Plays queued hit clicks, capped so a dense chord cannot stack dozens of
-/// players in a single frame.
+/// Plays queued hit and pass feedback, each capped so a dense chord cannot
+/// stack dozens of players in a single frame.
 pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
   if background.inactive {
-    game.sounds_pending = 0;
+    game.hit_sounds_pending.clear();
+    game.pass_sounds_pending.clear();
     return;
   }
-  let count = game.sounds_pending.min(4);
-  game.sounds_pending = game.sounds_pending.saturating_sub(count);
-  if count == 0 || !game.hit_sound {
+  let hits = game.hit_sounds_pending.len().min(4);
+  let passes = game.pass_sounds_pending.len().min(4);
+  if !game.hit_sound {
+    game.hit_sounds_pending.drain(..hits);
+    game.pass_sounds_pending.drain(..passes);
     return;
   }
-  for _ in 0..count {
-    audio.play_hit(game.hit_volume);
+  let (volume, style, note_sounds) = (game.hit_volume, game.sound_style, game.note_sounds.clone());
+  for kind in game.hit_sounds_pending.drain(..hits) {
+    audio.play_note(volume, kind, style, &note_sounds);
+  }
+  for kind in game.pass_sounds_pending.drain(..passes) {
+    audio.play_note(volume, kind, style, &note_sounds);
   }
 }
 

@@ -10,7 +10,7 @@ description = "Generate and play rhythm-game charts from any audio or video trac
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["2d_api", "bevy_render", "bevy_core_pipeline", "bevy_sprite_render", "default_app", "std", "bevy_winit", "multi_threaded", "x11", "wayland", "default_font", "custom_cursor", "bevy_clipboard", "jpeg"] }
 bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "manage_clipboard", "open_url", "default_fonts"] }
-rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "flac", "vorbis", "mp3", "mp4"] }
 rustfft = "6.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }

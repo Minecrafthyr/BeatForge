@@ -21,7 +21,13 @@ pub fn demo_media(progress: &mut dyn FnMut(f32, &str)) -> LoadedMedia {
   let balance_gain = crate::audio::balance_gain(&samples);
   let hash = crate::song::hash_bytes(b"builtin://neon-pulse");
   progress(1.0, "演示曲目就绪");
-  LoadedMedia { info: MediaInfo { path: PathBuf::from("builtin://neon-pulse"), title: "Neon Pulse · 内置演示".into(), duration, audio_channels: 2, sample_rate: DECODE_RATE, has_video: false, width: 0, height: 0, fps: 0.0 }, analysis, stereo: samples.into(), balance_gain, hash }
+  LoadedMedia {
+    info: MediaInfo { path: PathBuf::from("builtin://neon-pulse"), title: "Neon Pulse · 内置演示".into(), duration, audio_channels: 2, sample_rate: DECODE_RATE, has_video: false, width: 0, height: 0, fps: 0.0 },
+    analysis,
+    stereo: samples.into(),
+    balance_gain,
+    hash,
+  }
 }
 
 fn synthesize() -> Vec<f32> {

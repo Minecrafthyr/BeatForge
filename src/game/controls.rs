@@ -64,7 +64,7 @@ pub fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Gameplay>, 
     for &key in keys.get_just_pressed() {
       let lane = feedback_lane(&game, key);
       game.effects.push((lane, Judgement::Perfect.color()));
-      game.sounds_pending += 1;
+      game.hit_sounds_pending.push(Hit);
     }
     return;
   }

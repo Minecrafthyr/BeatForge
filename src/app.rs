@@ -104,7 +104,30 @@ impl AppData {
     let crate::config::Settings { params, appearance, recent, .. } = crate::config::load_settings().unwrap_or_default();
     let layers = Layers::new(&params, &appearance);
     let origins = layers.infer_origins(&params, &appearance);
-    let mut data = Self { params, appearance, media: None, chart: None, progress: 0.0, status: "拖入音频或视频，或载入内置演示".into(), error: None, dirty: true, result: None, result_loop_remaining: 0.0, autoplay: options.autoplay, background_input: String::new(), song_hash: None, song: SongData::default(), chart_index: None, chart_name_input: "谱面设置 1".into(), song_error: None, recent, recent_notice: None, layers, origins, load: None };
+    let mut data = Self {
+      params,
+      appearance,
+      media: None,
+      chart: None,
+      progress: 0.0,
+      status: "拖入音频或视频，或载入内置演示".into(),
+      error: None,
+      dirty: true,
+      result: None,
+      result_loop_remaining: 0.0,
+      autoplay: options.autoplay,
+      background_input: String::new(),
+      song_hash: None,
+      song: SongData::default(),
+      chart_index: None,
+      chart_name_input: "谱面设置 1".into(),
+      song_error: None,
+      recent,
+      recent_notice: None,
+      layers,
+      origins,
+      load: None,
+    };
     data.background_input = data.appearance.background_path.clone();
     if options.autoplay {
       data.params.autoplay = true;
@@ -152,10 +175,7 @@ impl AppData {
     let name = path.file_name().map_or(Cow::Borrowed("媒体"), |name| name.to_string_lossy());
     self.status.clear();
     _ = write!(self.status, "正在载入 {name}…");
-    self.load = Some(spawn_job("media-load", move |send| {
-      let mut progress = |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned()));
-      load(&path, &mut progress)
-    }));
+    self.load = Some(spawn_job("media-load", move |send| load(&path, &mut |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned())))));
   }
 
   /// Starts loading a past chart's stored path. The file is checked first so a

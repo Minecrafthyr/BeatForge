@@ -152,7 +152,17 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   }
   progress(1.0);
   let waveform = waveform_peaks(samples, channels, 1024);
-  Analysis { sample_rate, source_channels: channels, frames, hop_seconds: HOP as f32 / sample_rate as f32, frame_offset: FFT_SIZE as f32 / (2.0 * sample_rate as f32), duration: total_frames as f32 / sample_rate as f32, bands, channels: spectra, waveform }
+  Analysis {
+    sample_rate,
+    source_channels: channels,
+    frames,
+    hop_seconds: HOP as f32 / sample_rate as f32,
+    frame_offset: FFT_SIZE as f32 / (2.0 * sample_rate as f32),
+    duration: total_frames as f32 / sample_rate as f32,
+    bands,
+    channels: spectra,
+    waveform,
+  }
 }
 
 fn band_bins(bands: &[BandInfo], sample_rate: u32) -> Vec<(usize, usize)> {

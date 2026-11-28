@@ -184,7 +184,16 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
       };
       let before = merged.mean_rms(channel, frame.saturating_sub(loudness_window), frame);
       let after = merged.mean_rms(channel, frame + 1, frame + loudness_window + 1);
-      candidates.push(Candidate { time, frame, channel, strength, centroid: merged.centroid[channel * merged.frames + frame], loudness: merged.rms_at(channel, frame) / loudness_reference, before_loudness: before / loudness_reference, after_loudness: after / loudness_reference });
+      candidates.push(Candidate {
+        time,
+        frame,
+        channel,
+        strength,
+        centroid: merged.centroid[channel * merged.frames + frame],
+        loudness: merged.rms_at(channel, frame) / loudness_reference,
+        before_loudness: before / loudness_reference,
+        after_loudness: after / loudness_reference,
+      });
     }
   }
   if candidates.is_empty() {
@@ -518,7 +527,17 @@ mod tests {
       }
       centroid[frame] = 2_000.0;
     }
-    Analysis { sample_rate: 48_000, source_channels: 1, frames, hop_seconds: 512.0 / 48_000.0, frame_offset: 2048.0 / 96_000.0, duration: 4.0, bands: fine_bands(48_000), channels: vec![ChannelBands { energy, flux, centroid_hz: centroid, rms: vec![0.2; frames] }], waveform: vec![0.2; 64] }
+    Analysis {
+      sample_rate: 48_000,
+      source_channels: 1,
+      frames,
+      hop_seconds: 512.0 / 48_000.0,
+      frame_offset: 2048.0 / 96_000.0,
+      duration: 4.0,
+      bands: fine_bands(48_000),
+      channels: vec![ChannelBands { energy, flux, centroid_hz: centroid, rms: vec![0.2; frames] }],
+      waveform: vec![0.2; 64],
+    }
   }
 
   #[test]

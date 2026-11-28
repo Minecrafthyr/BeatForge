@@ -5,6 +5,8 @@ use super::scene::should_update_video;
 use super::*;
 use crate::app::{PreviewPanel, SettingsPanel};
 use crate::audio::AudioEngine;
+use crate::chart::{Note, NoteKind};
+use crate::config::{SoundChoice, SoundStyle};
 
 fn press_escape(world: &mut World) {
   world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
@@ -63,6 +65,82 @@ fn clock_running_covers_every_frozen_state() {
   assert!(!clock_running(&Gameplay::synthetic_with(true, false, false)));
   assert!(!clock_running(&Gameplay::synthetic_with(false, true, false)));
   assert!(!clock_running(&Gameplay::synthetic_with(false, false, true)));
+}
+
+/// The preview runs the game scene with real-play resolution disabled, so its
+/// autoplay path must judge pass notes itself instead of leaving them silent.
+#[test]
+fn autoplay_hits_pass_notes_in_the_preview() {
+  let mut game = Gameplay::synthetic();
+  game.autoplay = true;
+  game.preview = true;
+  game.time = 1.0;
+  game.notes = vec![RuntimeNote { note: Note { time: 1.0, lane: 0, kind: NoteKind::Pass, duration: 0.0, channel: 0, strength: 1.0 }, state: NoteState::Pending }];
+  let mut world = World::new();
+  world.insert_resource(game);
+
+  world.run_system_once(judge_autoplay).expect("judge_autoplay runs");
+  let game = world.resource::<Gameplay>();
+  assert!(matches!(game.notes[0].state, NoteState::Pass { hit: true, .. }), "autoplay must hit the pass note");
+  assert_eq!(game.effects.len(), 1, "the pass note must spawn a hit effect");
+  assert_eq!(game.stats.perfect, 1);
+
+  world.resource_mut::<Gameplay>().time = 1.0 + PASS_FADE + 0.01;
+  world.run_system_once(judge_autoplay).expect("judge_autoplay runs");
+  assert_eq!(world.resource::<Gameplay>().notes[0].state, NoteState::Done, "a faded pass note must be retired without `resolve_notes`");
+}
+
+fn note(kind: NoteKind, lane: usize) -> RuntimeNote { RuntimeNote { note: Note { time: 1.0, lane, kind, duration: 0.0, channel: 0, strength: 1.0 }, state: NoteState::Pending } }
+
+/// Each judged note queues its own kind, so the sound player can resolve the
+/// per-kind assignment instead of playing one global style.
+#[test]
+fn judgements_queue_the_sound_of_their_note_kind() {
+  let mut game = Gameplay::synthetic();
+  game.preview = true;
+  game.autoplay = true;
+  game.time = 1.0;
+  game.notes = vec![note(NoteKind::Hit, 0), note(NoteKind::Pass, 1), note(NoteKind::Hold, 2)];
+  let mut world = World::new();
+  world.insert_resource(game);
+  world.run_system_once(judge_autoplay).expect("judge_autoplay runs");
+
+  let game = world.resource::<Gameplay>();
+  assert_eq!(game.hit_sounds_pending, vec![NoteKind::Hit], "the hit note queues a hit sound");
+  assert_eq!(game.pass_sounds_pending, vec![NoteKind::Pass], "the pass note queues a pass sound");
+
+  world.resource_mut::<Gameplay>().notes[2].state = NoteState::Hold { quality: Judgement::Perfect, auto: true, key: None };
+  world.resource_mut::<Gameplay>().time = 5.0;
+  world.resource_mut::<Gameplay>().hit_sounds_pending.clear();
+  world.run_system_once(judge_autoplay).expect("judge_autoplay runs");
+  assert_eq!(world.resource::<Gameplay>().hit_sounds_pending, vec![NoteKind::Hold], "a completed hold queues a hold sound");
+}
+
+#[test]
+fn queued_sounds_are_dropped_when_hit_sound_is_off() {
+  let mut game = Gameplay::synthetic();
+  game.hit_sound = false;
+  game.hit_sounds_pending = vec![NoteKind::Hit; 2];
+  game.pass_sounds_pending = vec![NoteKind::Pass];
+  let mut world = World::new();
+  world.insert_resource(game);
+  world.insert_resource(crate::app::BackgroundState::default());
+  world.insert_non_send(AudioEngine::no_output());
+  world.run_system_once(play_hit_sounds).expect("play_hit_sounds runs");
+  let game = world.resource::<Gameplay>();
+  assert!(game.hit_sounds_pending.is_empty() && game.pass_sounds_pending.is_empty());
+}
+
+/// The preview resolves a lane's test hit through the per-kind map, the same
+/// path a real judgement takes.
+#[test]
+fn preview_test_hits_carry_the_mapped_sound() {
+  let mut game = Gameplay::synthetic();
+  game.sound_style = SoundStyle::Crisp;
+  game.note_sounds.hit = Some(SoundChoice::Style(SoundStyle::Bell));
+  assert_eq!(game.note_sounds.choice(NoteKind::Hit, game.sound_style), SoundChoice::Style(SoundStyle::Bell));
+  assert_eq!(game.note_sounds.choice(NoteKind::Pass, game.sound_style), SoundChoice::Style(SoundStyle::Crisp));
+  assert_eq!(SoundChoice::File { path: "tap.wav".into() }.file(), Some("tap.wav"));
 }
 
 #[test]
