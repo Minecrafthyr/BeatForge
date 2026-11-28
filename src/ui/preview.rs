@@ -587,19 +587,17 @@ fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, s
   });
   section_separator(ui);
   heading(ui, "特效与音效");
-  ui.horizontal_wrapped(|ui| {
-    source_chip(ui, data, Field::EffectStyle);
-    label_tip(ui, "命中特效", &TIP_EFFECT);
-    for (style, label) in HitEffect::OPTIONS {
-      let response = ui.selectable_value(&mut data.appearance.effect_style, style, label);
-      explain(&response, &TIP_EFFECT);
-      manual_on_change(data, Field::EffectStyle, &response);
-    }
-    source_chip(ui, data, Field::HitSound);
-    let response = ui.checkbox(&mut data.params.hit_sound, "命中音效");
-    explain(&response, &TIP_HIT_SOUND);
-    manual_on_change(data, Field::HitSound, &response);
-  });
+  source_chip(ui, data, Field::EffectStyle);
+  label_tip(ui, "命中特效", &TIP_EFFECT);
+  for (style, label) in HitEffect::OPTIONS {
+    let response = ui.selectable_value(&mut data.appearance.effect_style, style, label);
+    explain(&response, &TIP_EFFECT);
+    manual_on_change(data, Field::EffectStyle, &response);
+  }
+  source_chip(ui, data, Field::HitSound);
+  let response = ui.checkbox(&mut data.params.hit_sound, "命中音效");
+  explain(&response, &TIP_HIT_SOUND);
+  manual_on_change(data, Field::HitSound, &response);
   ui.horizontal_wrapped(|ui| {
     source_chip(ui, data, Field::SoundStyle);
     label_tip(ui, "音效风格", &TIP_SOUND_STYLE);
@@ -613,6 +611,7 @@ fn feedback_tab(ui: &mut egui::Ui, data: &mut AppData, tests: &mut Vec<usize>, s
       manual_on_change(data, Field::SoundStyle, &response);
     }
   });
+  hint(ui, "音符音效");
   note_sound_editor(ui, data, paths, audio);
   section_separator(ui);
   let lanes = data.params.total_lanes().clamp(1, 8);
@@ -650,7 +649,7 @@ fn note_sound_editor(ui: &mut egui::Ui, data: &mut AppData, paths: &mut SoundPat
     let current = assigned.get(kind).cloned();
     let mut choice = current.clone();
     ui.horizontal(|ui| {
-      ui.label(egui::RichText::new(format!("{}音符", kind.label())).size(12.0).color(TEXT));
+      ui.label(egui::RichText::new(kind.label()).color(TEXT));
       if ui.selectable_label(choice.is_none(), "默认").on_hover_text(format!("使用“{}”", base.label())).clicked() {
         choice = None;
       }
