@@ -161,9 +161,9 @@ fn background_state_deactivates_the_camera_on_focus_loss_and_occlusion() {
   world.run_system_once(update_background_state).unwrap();
   assert!(!world.resource::<BackgroundState>().is_background());
   assert!(world.resource::<BackgroundState>().catching_up());
-  // The returning frame is not presented: the camera stays off for it and is
-  // enabled on the next update, once all visible systems have caught up.
-  assert!(!world.get::<Camera>(camera).unwrap().is_active);
+  // The returning frame is rendered in the same update, after every visible
+  // system has rebuilt its state, so the camera is enabled immediately.
+  assert!(world.get::<Camera>(camera).unwrap().is_active);
 
   // The catch-up marker is consumed by the following frame even though the
   // window stays active, so the UI systems run once and then settle down.

@@ -88,11 +88,13 @@ fn main() {
         game::update_effects.run_if(app::window_visible),
         game::update_hud.run_if(app::window_visible),
         game::update_video.run_if(app::window_visible),
+        game::pump_video.run_if(app::window_background),
       )
         .chain()
-        .run_if(in_state(Screen::Game)),
+        .run_if(in_state(Screen::Game))
+        .run_if(resource_exists::<game::Gameplay>),
     )
-    .add_systems(Update, (game::restart_failed_run, game::finish_song, game::capture_screenshot, benchmark_fps).chain().run_if(in_state(Screen::Game)).after(game::update_video))
+    .add_systems(Update, (game::restart_failed_run, game::finish_song, game::capture_screenshot, benchmark_fps).chain().run_if(in_state(Screen::Game)).run_if(resource_exists::<game::Gameplay>).after(game::update_video))
     .add_systems(Update, game::advance_result_loop.run_if(in_state(Screen::Result)))
     .add_systems(OnExit(Screen::Game), game::cleanup_game);
   ui::register(&mut app);

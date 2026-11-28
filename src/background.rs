@@ -5,11 +5,9 @@
 //! looped, so all supported kinds share one pipeline.
 
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
+use std::sync::mpsc::TryRecvError;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -18,7 +16,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use crate::app::{AppData, BackgroundFit, BackgroundState, ScreenInfo};
 use crate::game::{Gameplay, clock_running};
 use crate::textures::Textures;
-use crate::video::{VideoSize, VideoState};
+use crate::video::{FramePipe, SourceKind, VideoSize, VideoState, hardware_decoding};
 
 /// Configured when the background field still points at the bundled image.
 pub const DEFAULT_BACKGROUND_PATH: &str = "assets/backgrounds/default.jpg";
@@ -35,9 +33,6 @@ const FALLBACK_AREA: Vec2 = Vec2::new(1280.0, 800.0);
 const CUSTOM_WIDTH: u32 = 1280;
 const CUSTOM_HEIGHT: u32 = 720;
 const CUSTOM_FPS: f32 = 30.0;
-/// Frames the wallpaper decoder may buffer. A wallpaper only needs the newest
-/// frame, so keeping the queue shallow saves one full RGBA frame per slot.
-const FRAME_QUEUE: usize = 3;
 
 #[derive(Component)]
 pub struct DefaultBackground;
@@ -133,20 +128,21 @@ pub fn update_background(
 }
 
 struct ActiveBackground {
-  child: Child,
-  frames: Receiver<Vec<u8>>,
+  pipe: FramePipe,
+  path: PathBuf,
+  kind: SourceKind,
   texture: Handle<Image>,
   sprite: Entity,
   size: VideoSize,
   next_index: u64,
   visible: bool,
-}
-
-impl Drop for ActiveBackground {
-  fn drop(&mut self) {
-    _ = self.child.kill();
-    _ = self.child.wait();
-  }
+  /// Whether the current pipe uses the hardware decoder.
+  hardware: bool,
+  /// Whether the current pipe delivered any frame; a hardware decoder that
+  /// dies before its first frame is retried on the CPU.
+  received: bool,
+  /// Set once a still image or the end of a video produced its last frame.
+  finished: bool,
 }
 
 /// One background path together with the decode budget it was opened with, so
@@ -183,17 +179,22 @@ impl CustomBackground {
     // only sources beyond the decode budget are scaled down.
     let fallback = VideoSize::new(CUSTOM_WIDTH, CUSTOM_HEIGHT);
     let size = crate::loader::probe_video_size(&path).map(|(width, height)| VideoSize::new(width, height)).unwrap_or(fallback).decode(max_edge);
-    let Some((child, frames)) = spawn_ffmpeg(&path, size) else {
+    let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).unwrap_or_default();
+    let kind = if is_still_image(&extension) { SourceKind::Still } else { SourceKind::Loop };
+    // Animated GIFs are a software codec; trying the GPU first would only add
+    // a failed decoder start to every wallpaper load.
+    let hardware = kind == SourceKind::Loop && extension != "gif" && hardware_decoding();
+    let Some(pipe) = FramePipe::spawn(&path, 0.0, size, kind, hardware) else {
       self.message = Some(format!("无法打开背景：{}", path.display()));
       return;
     };
     // The first decoded frame fills this texture; allocating a zeroed frame
     // here would only double the startup memory for a large wallpaper.
-    let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+    let texture = images.add(Image::new_uninit(Extent3d { width: size.width, height: size.height, depth_or_array_layers: 1 }, TextureDimension::D2, TextureFormat::Bgra8UnormSrgb, RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
     let sprite = commands
       .spawn((Sprite { image: texture.clone(), custom_size: Some(Vec2::new(size.width as f32, size.height as f32)), color: Color::WHITE, ..default() }, Transform::from_xyz(0.0, 0.0, CUSTOM_Z), Visibility::Hidden, CustomBackgroundSprite))
       .id();
-    self.active = Some(ActiveBackground { child, frames, texture, sprite, size, next_index: 0, visible: false });
+    self.active = Some(ActiveBackground { pipe, path, kind, texture, sprite, size, next_index: 0, visible: false, hardware, received: false, finished: false });
     self.elapsed = 0.0;
     self.message = None;
   }
@@ -206,26 +207,43 @@ impl CustomBackground {
     self.elapsed += delta;
     let target = (self.elapsed * CUSTOM_FPS) as u64;
     let mut newest = None;
-    loop {
-      if active.next_index > target {
-        break;
-      }
-      match active.frames.try_recv() {
-      Ok(frame) => {
-        active.next_index += 1;
-        newest = Some(frame);
-      }
-      Err(TryRecvError::Empty) => break,
-      Err(TryRecvError::Disconnected) => {
-        active.next_index = target + 1;
-        break;
-      }
+    if !active.finished {
+      loop {
+        if active.next_index > target {
+          break;
+        }
+        match active.pipe.try_next() {
+        Ok(frame) => {
+          active.next_index += 1;
+          active.received = true;
+          newest = Some(frame);
+        }
+        Err(TryRecvError::Empty) => break,
+        Err(TryRecvError::Disconnected) => {
+          if !active.received && active.hardware {
+            // The GPU rejected this codec; restart the wallpaper on the CPU
+            // at the current loop position instead of leaving it blank.
+            active.hardware = false;
+            if let Some(pipe) = FramePipe::spawn(&active.path, self.elapsed, active.size, active.kind, false) {
+              active.pipe = pipe;
+              active.received = false;
+              active.next_index = target;
+              break;
+            }
+          }
+          active.finished = true;
+          active.next_index = target + 1;
+          break;
+        }
+        }
       }
     }
     if let Some(frame) = newest
       && let Some(mut image) = images.get_mut(&active.texture)
     {
-      image.data = Some(frame);
+      if let Some(old) = image.data.replace(frame) {
+        active.pipe.recycle(old);
+      }
       active.visible = true;
     }
     let visible = enabled && active.visible;
@@ -284,37 +302,9 @@ pub fn update_custom_background(
   custom.update_frames(&mut images, area, enabled, delta, data.appearance.background_fit, &mut sprites);
 }
 
-fn spawn_ffmpeg(path: &Path, size: VideoSize) -> Option<(Child, Receiver<Vec<u8>>)> {
-  let filter = format!("scale={}:{}:flags=lanczos,setsar=1", size.width, size.height);
-  let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).unwrap_or_default();
-  let static_image = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "ico"].contains(&extension.as_str());
-  let mut command = Command::new("ffmpeg");
-  command.args(["-v", "error", "-nostdin"]);
-  if static_image {
-    command.args(["-loop", "1"]);
-  } else {
-    command.args(["-stream_loop", "-1"]);
-  }
-  let mut child = command.arg("-i").arg(path).args(["-an", "-vf", &filter, "-r", "30", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-  let mut stdout = child.stdout.take()?;
-  let (tx, rx) = sync_channel(FRAME_QUEUE);
-  let frame_bytes = (size.width * size.height * 4) as usize;
-  std::thread::Builder::new()
-    .name("background-frames".into())
-    .spawn(move || {
-      loop {
-        let mut frame = vec![0; frame_bytes];
-        if stdout.read_exact(&mut frame).is_err() {
-          break;
-        }
-        if tx.send(frame).is_err() {
-          break;
-        }
-      }
-    })
-    .ok()?;
-  Some((child, rx))
-}
+/// Image extensions ffmpeg can decode as a single still. Everything else is
+/// treated as an animation or video and loops.
+fn is_still_image(extension: &str) -> bool { ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "ico"].contains(&extension) }
 
 #[cfg(test)]
 mod tests {

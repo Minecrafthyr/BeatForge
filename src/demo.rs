@@ -27,6 +27,7 @@ pub fn demo_media(progress: &mut dyn FnMut(f32, &str)) -> LoadedMedia {
     stereo: samples.into(),
     balance_gain,
     hash,
+    first_frame: None,
   }
 }
 

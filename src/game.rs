@@ -13,8 +13,8 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 pub use controls::handle_keys;
 pub use judge::{expire_broken, judge_autoplay, play_hit_sounds, resolve_notes};
+pub use scene::{pump_video, spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_hud, update_notes, update_video};
 use scene::{spawn_arena, spawn_hud, spawn_notes};
-pub use scene::{spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_hud, update_notes, update_video};
 
 use crate::app::{AppData, Appearance, BackgroundState, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions};
 use crate::audio::AudioEngine;
@@ -330,8 +330,8 @@ pub fn enforce_pause(settings: Res<SettingsPanel>, mut game: ResMut<Gameplay>, a
 /// controlled by the separate "后台暂停" option: rendering is suspended in the
 /// background either way, but with the option off the clock and audio keep
 /// advancing so the run is not interrupted. The pause is decided on the
-/// focus-return frame as well: that frame is not presented, and a song paused
-/// there must already be paused on every frame the player sees.
+/// focus-return frame as well, before that same frame is rendered, so a song
+/// that paused there is already paused on every frame the player sees.
 pub fn pause_in_background(background: Res<BackgroundState>, data: Res<AppData>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>) {
   if (!background.inactive && !background.catching_up()) || !data.params.background_pause || game.preview || game.finished || game.paused {
     return;
@@ -495,7 +495,7 @@ pub fn setup_game(
   spawn_hud(&mut commands, &font);
   if media.info.has_video && !params.disable_video {
     let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
-    video.start(&mut commands, &mut images, &media.info.path, media.info.width, media.info.height, max_edge);
+    video.start(&mut commands, &mut images, &media.info.path, media.info.width, media.info.height, max_edge, media.first_frame.as_ref());
   }
   audio.prepare_rate(media.stereo.clone(), params.playback_rate());
 }

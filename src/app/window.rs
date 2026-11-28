@@ -5,6 +5,8 @@ use bevy::window::{FileDragAndDrop, Monitor, OnMonitor, PrimaryWindow, WindowOcc
 use bevy::winit::{UpdateMode, WinitSettings};
 
 use super::{AppData, Screen};
+use crate::game::{Gameplay, clock_running};
+use crate::video::VideoState;
 
 /// Physical size of the display currently hosting the main window. Updated
 /// every frame so the "屏幕大小" decode option follows monitor changes.
@@ -33,9 +35,10 @@ pub struct BackgroundState {
   /// covered windows are treated as background even when they still own focus.
   occluded: bool,
   /// Set for the first frame after the window becomes active again. The camera
-  /// stays off for that frame, which gives the systems that were frozen while
-  /// suspended one update to rebuild the scene; the camera is switched on for
-  /// the next frame, so the first frame the user sees is already complete.
+  /// is already re-enabled on that frame, so the frame is presented complete;
+  /// the marker only tells catch-up-sensitive systems (the video seek and the
+  /// automatic background pause) that the clock moved while nothing was
+  /// presented.
   resumed: bool,
 }
 
@@ -50,6 +53,11 @@ impl BackgroundState {
 /// active camera Bevy skips acquiring a swap-chain texture and submits no draw
 /// calls, which is the strongest rendering suspension available to a desktop
 /// Bevy app.
+///
+/// The camera is switched back on in the same `First` update that observes the
+/// return. Every visible system runs later in that same frame, before render,
+/// so the first picture the player sees after returning is rebuilt in one
+/// frame instead of an extra hidden catch-up frame.
 pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWindow>>, mut occluded_events: MessageReader<WindowOccluded>, mut state: ResMut<BackgroundState>, mut cameras: Query<&mut Camera, With<Camera2d>>) {
   let Ok((entity, window)) = windows.single() else { return };
   let was_inactive = state.inactive;
@@ -57,7 +65,6 @@ pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWin
   // at this frame's focus state. Doing it here (in `First`, before any UI or
   // gameplay system) means the catch-up systems still see it later this frame,
   // while the next frame starts from a clean slate.
-  let was_catching_up = state.catching_up();
   state.resumed = false;
   for event in occluded_events.read() {
     if event.window == entity {
@@ -69,23 +76,12 @@ pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWin
   // which also covers windows that are covered but still own focus.
   let inactive = !window.focused || state.occluded;
   if was_inactive == inactive {
-    // The camera is re-enabled one frame after focus returns. The focus-return
-    // frame is not presented: keeping the camera off until the following frame
-    // means the window keeps its last suspended picture for one more refresh
-    // instead of flashing a half-rebuilt UI, while every visible system has
-    // already refreshed its state for the frame that comes next.
-    if !inactive && was_catching_up {
-      for mut camera in &mut cameras {
-        camera.is_active = true;
-      }
-    }
     return;
   }
   state.inactive = inactive;
   state.resumed = !inactive;
-  let render = !inactive && !state.resumed;
   for mut camera in &mut cameras {
-    camera.is_active = render;
+    camera.is_active = !inactive;
   }
 }
 
@@ -133,9 +129,13 @@ pub struct FpsCounter {
 /// Run condition for systems that only produce visible output. In the
 /// background the whole scene is frozen (or keeps progressing with rendering
 /// skipped), so rebuilding sprites, HUD text and egui layouts is wasted work.
-/// They still run on the focus-return frame, while the camera is deliberately
-/// kept off, so the next frame that is actually presented is already complete.
+/// They run again on the focus-return frame, before that same frame is rendered
+/// and presented, so the first visible frame after returning is complete.
 pub fn window_visible(background: Res<BackgroundState>) -> bool { !background.inactive }
+
+/// The inverse of [`window_visible`], for systems that only run while the
+/// window is in the background (such as keeping a song video's decoder fed).
+pub fn window_background(background: Res<BackgroundState>) -> bool { background.inactive }
 
 /// Whether the app must keep ticking while the window is in the background.
 /// An unpaused gameplay run keeps advancing (chart, audio clock, misses and
@@ -156,11 +156,17 @@ pub fn background_progress_needed(params: &Params, screen: Screen) -> bool {
 /// While the background-pause option is on, the app no longer needs the
 /// default 60 Hz unfocused tick: the song is paused and no frame is presented,
 /// so keep the winit wait long until focus (a window event) returns. With the
-/// option off the game keeps advancing at 10 Hz; the audio clock drives the
-/// chart clock, so chart timing is unaffected while the update count drops.
-pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>>, mut winit: ResMut<WinitSettings>) {
+/// option off the game keeps advancing; the audio clock drives the chart clock, so chart
+/// timing is unaffected while the update count drops. A running song video
+/// needs a near-frame-rate tick so its decoder can follow the clock; without
+/// one the return frame would have to seek through the hidden stretch.
+pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>>, video: NonSend<VideoState>, game: Option<Res<Gameplay>>, mut winit: ResMut<WinitSettings>) {
   let needs_progress = background_progress_needed(&data.params, *screen.get());
-  let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(100)) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
+  // A running song video is pumped while the window is hidden, so its first
+  // frame after returning is current. That needs roughly a frame-rate tick;
+  // menus and paused songs keep the much cheaper 100 ms cadence.
+  let video_progress = video.playing() && game.as_deref().is_some_and(clock_running);
+  let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(if video_progress { 33 } else { 100 })) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
   if winit.unfocused_mode != desired {
     winit.unfocused_mode = desired;
   }

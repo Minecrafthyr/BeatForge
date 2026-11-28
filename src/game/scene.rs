@@ -312,9 +312,17 @@ fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
 /// once more to replace the frame that went stale while nothing was presented.
 pub(super) fn should_update_video(inactive: bool, catching_up: bool) -> bool { !inactive || catching_up }
 
+/// Keeps a running song video's decoder fed while the window is hidden. Runs
+/// instead of [`update_video`] in the background: frames are drained to the song
+/// clock and the newest is kept for the return frame, without any texture
+/// upload. Without this the decoder would sit at the background pause point and
+/// the return frame would need a seek that can take seconds on sources with
+/// sparse keyframes.
+pub fn pump_video(mut video: NonSendMut<VideoState>, game: Res<Gameplay>) { video.pump(game.time, clock_running(&game)); }
+
 pub fn update_video(
   background: Res<BackgroundState>, screen: Res<ScreenInfo>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>,
-  projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>, mut commands: Commands,
+  projections: Query<&Projection, With<Camera2d>>, game: Res<Gameplay>,
 ) {
   // The video follows the song clock, which is frozen on the pause screen, the
   // pause-opened settings/preview pages, the post-pause countdown and the
@@ -339,7 +347,7 @@ pub fn update_video(
     .filter(|size| size.x > 1.0 && size.y > 1.0)
     .unwrap_or(Vec2::new(1280.0, 800.0));
   let max_edge = game.appearance.video_resolution.max_edge(screen.max_edge);
-  video.update(&mut commands, &mut images, &mut sprites, area, game.appearance.background_fit, max_edge, song_time, playing, background.catching_up());
+  video.update(&mut images, &mut sprites, area, game.appearance.background_fit, max_edge, song_time, playing, background.catching_up());
 }
 
 /// Applies settings changed while paused (or between games) to the live

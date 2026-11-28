@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, analyze_with_progress};
+use crate::video::{VideoFrame, VideoSize, preload_first_frame};
 
 pub const DECODE_RATE: u32 = 48_000;
 
@@ -38,6 +39,9 @@ pub struct LoadedMedia {
   pub balance_gain: f32,
   /// Content hash used as the per-song configuration index.
   pub hash: u64,
+  /// First video frame, decoded while loading so the gameplay scene can show a
+  /// complete picture on its first rendered frame.
+  pub first_frame: Option<VideoFrame>,
 }
 
 impl LoadedMedia {
@@ -235,6 +239,12 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
   let hash = crate::song::hash_file(path)?;
   progress(0.02, "读取媒体信息…");
   let info = probe(path)?;
+  let first_frame = if info.has_video && info.width > 0 && info.height > 0 {
+    progress(0.05, "读取视频首帧…");
+    preload_first_frame(path, VideoSize::new(info.width, info.height))
+  } else {
+    None
+  };
   progress(0.1, "解码音频…");
   let samples = decode_audio(path, info.audio_channels)?;
   progress(0.2, "分析频谱…");
@@ -243,7 +253,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<LoadedMe
   let stereo = to_stereo(samples, info.audio_channels);
   let balance_gain = crate::audio::balance_gain(&stereo);
   progress(1.0, "就绪");
-  Ok(LoadedMedia { info, analysis, stereo, balance_gain, hash })
+  Ok(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame })
 }
 
 #[cfg(test)]
