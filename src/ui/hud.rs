@@ -3,33 +3,14 @@ use std::fmt::Write as _;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
+use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::open_preview;
-use crate::app::{AppData, Appearance, PreviewPanel, Screen, SettingsPanel, TextContrast};
+use crate::app::{AppData, PreviewPanel, Screen, SettingsPanel};
 use crate::audio::AudioEngine;
 use crate::difficulty;
 use crate::game::{Gameplay, begin_resume};
-
-/// Draws display-only egui text with the selected HUD contrast treatment.
-fn contrast_text(ui: &mut egui::Ui, text: &str, size: f32, color: egui::Color32, appearance: &Appearance) {
-  match appearance.text_contrast {
-  TextContrast::None => {
-    ui.label(egui::RichText::new(text).size(size).color(color));
-  }
-  TextContrast::Background => {
-    let alpha = (appearance.text_background_alpha * 255.0) as u8;
-    ui.label(egui::RichText::new(text).size(size).color(color).background_color(egui::Color32::from_black_alpha(alpha)));
-  }
-  TextContrast::Shadow => {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), color);
-    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-    let offset = egui::vec2(size * 0.05, size * 0.05);
-    ui.painter().galley_with_override_text_color(rect.min + offset, galley.clone(), egui::Color32::from_black_alpha(184));
-    ui.painter().galley(rect.min, galley, color);
-  }
-  }
-}
 
 pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Option<Res<AppData>>, settings: Res<SettingsPanel>) {
   let (Some(game), Some(data)) = (game, data) else { return };
@@ -54,8 +35,8 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Op
     egui::Area::new(egui::Id::new("game-static")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-30.0, 26.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
       ui.set_width(260.0);
       ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
-        contrast_text(ui, &game.title, 12.5, title_color, &game.appearance);
-        contrast_text(ui, &sub, 11.0, sub_color, &game.appearance);
+        ui.contrast_text(&game.title, 12.5, title_color, &game.appearance);
+        ui.contrast_text(&sub, 11.0, sub_color, &game.appearance);
       });
     });
   }
@@ -63,7 +44,7 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Op
     let srgba = color.to_srgba();
     let popup_color = egui::Color32::from_rgba_unmultiplied((srgba.red * 255.0) as u8, (srgba.green * 255.0) as u8, (srgba.blue * 255.0) as u8, (srgba.alpha * alpha * 255.0) as u8);
     egui::Area::new(egui::Id::new("game-judgement")).anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-70.0, 40.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
-      contrast_text(ui, text, 34.0, popup_color, &game.appearance);
+      ui.contrast_text(text, 34.0, popup_color, &game.appearance);
     });
   }
 }

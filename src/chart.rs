@@ -48,12 +48,12 @@ impl Note {
 
 #[derive(Clone, Debug, Default)]
 pub struct Chart {
-  pub bpm: f32,
-  pub notes: Vec<Note>,
-  pub duration: f32,
-  pub lane_count: usize,
-  pub channels: usize,
-  pub lanes_per_channel: usize,
+  pub bpm: f32 = 0.0,
+  pub notes: Vec<Note> = vec![],
+  pub duration: f32 = 0.0,
+  pub lane_count: usize = 0,
+  pub channels: usize = 0,
+  pub lanes_per_channel: usize = 0,
 }
 
 impl Chart {
@@ -151,7 +151,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let target = params.merge_channels.clamp(1, analysis.source_channels.max(1));
   let lanes_per_channel = params.effective_lanes_per_channel();
   let lane_count = target * lanes_per_channel;
-  let mut chart = Chart { duration: analysis.duration, lane_count, channels: target, lanes_per_channel, ..Default::default() };
+  let mut chart = Chart { duration: analysis.duration, lane_count, channels: target, lanes_per_channel, .. };
   if analysis.frames == 0 || lane_count == 0 {
     return chart;
   }
@@ -162,7 +162,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let frequency = content_range(analysis);
   let loudness_reference = percentile(merged.rms.iter().copied(), 0.90).max(1e-4);
   let loudness_window = (0.22 / analysis.hop_seconds).round().max(1.0) as usize;
-  let mut candidates = Vec::new();
+  let mut candidates = vec![];
   for channel in 0..target {
     let scores = channel_scores(analysis, &merged, channel, params);
     let reference = percentile(scores.iter().copied(), 0.95);
@@ -209,7 +209,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let gap_frames = (0.075 / analysis.hop_seconds).round().max(1.0) as usize;
   let mut occupied = vec![false; target * merged.frames];
   let mut per_channel = vec![0usize; target];
-  let mut selected = Vec::new();
+  let mut selected = vec![];
   for candidate in &candidates {
     if selected.len() >= target_notes {
       break;

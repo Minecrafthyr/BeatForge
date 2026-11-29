@@ -202,7 +202,7 @@ fn press_loose(game: &mut Gameplay, key: KeyCode) {
 
 /// Free mode: one press starts every judgeable hit and hold across all lanes.
 fn press_free(game: &mut Gameplay, _key: KeyCode) {
-  let mut targets = Vec::new();
+  let mut targets = vec![];
   for (index, runtime) in game.notes.iter().enumerate() {
     if runtime.state != NoteState::Pending || runtime.note.kind == Pass {
       continue;

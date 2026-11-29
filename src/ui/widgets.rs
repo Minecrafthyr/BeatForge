@@ -1,10 +1,4 @@
-use bevy_egui::egui;
-
-use super::style::*;
-use super::tips::*;
 use crate::app::{AppData, ChartInfoPanel, PreviewPanel, RecentPanel};
-use crate::config::RestartThreshold;
-use crate::tuning::Field;
 
 pub(super) fn open_recent_panel(panel: &mut RecentPanel, data: &AppData) {
   panel.open = true;
@@ -29,34 +23,6 @@ pub(super) fn open_chart_info(panel: &mut ChartInfoPanel, data: &AppData, target
     panel.song.name = fallback.to_owned();
   }
   panel.chart_name_input = if current { data.chart_name_input.clone() } else { crate::song::next_chart_name(&panel.song.charts) };
-}
-
-pub(super) fn play_options_ui(ui: &mut egui::Ui, data: &mut AppData) {
-  ui.horizontal_wrapped(|ui| {
-    source_chip(ui, data, Field::Autoplay);
-    let response = ui.checkbox(&mut data.params.autoplay, "自动演示");
-    explain(&response, &TIP_AUTOPLAY);
-    manual_on_change(data, Field::Autoplay, &response);
-    source_chip(ui, data, Field::LoopSong);
-    let response = ui.checkbox(&mut data.params.loop_song, "单曲循环");
-    explain(&response, &TIP_LOOP_SONG);
-    manual_on_change(data, Field::LoopSong, &response);
-    source_chip(ui, data, Field::BackgroundPause);
-    let response = ui.checkbox(&mut data.params.background_pause, "后台暂停");
-    explain(&response, &TIP_BACKGROUND_PAUSE);
-    manual_on_change(data, Field::BackgroundPause, &response);
-  });
-  ui.horizontal_wrapped(|ui| {
-    source_chip(ui, data, Field::RestartThreshold);
-    label_tip(ui, "失误重开", &TIP_RESTART_THRESHOLD);
-    for (threshold, label) in RestartThreshold::OPTIONS {
-      let response = ui.selectable_value(&mut data.params.restart_threshold, threshold, label);
-      let tip = Tip { title: "失误重开", detail: threshold.description(), default: "关闭" };
-      explain(&response, &tip);
-      manual_on_change(data, Field::RestartThreshold, &response);
-    }
-  });
-  hint(ui, "失误重开会立即从曲目开头重来，本次游玩不会写入历史。");
 }
 
 /// Opens the dedicated appearance / preview page. The page is driven by the

@@ -1,6 +1,7 @@
 //! egui menus, options, chart info, pause overlay and results.
 
 mod chart_info;
+mod ext;
 mod hud;
 mod menu;
 mod preview;

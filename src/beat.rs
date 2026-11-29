@@ -4,21 +4,14 @@
 //! sixteenth-note step. Charts snap their onset times to this grid.
 
 /// A beat grid in source-audio seconds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct BeatGrid {
-  pub bpm: f32,
+  pub bpm: f32 = 120.0,
   /// Time of the first beat.
-  pub phase: f32,
-  pub beat: f32,
+  pub phase: f32 = 0.0,
+  pub beat: f32 = 0.5,
   /// Quarter of a beat (a sixteenth note).
-  pub step: f32,
-}
-
-impl Default for BeatGrid {
-  fn default() -> Self {
-    let beat = 0.5;
-    Self { bpm: 120.0, phase: 0.0, beat, step: beat * 0.25 }
-  }
+  pub step: f32 = 0.125,
 }
 
 /// Finds the strongest tempo between 60 and 190 BPM and the phase that hits

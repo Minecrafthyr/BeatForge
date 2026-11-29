@@ -230,7 +230,13 @@ impl AudioEngine {
   /// Plays one explicit [`SoundChoice`], e.g. to audition the sound a button
   /// would assign.
   pub fn play_choice(&self, volume: f32, kind: NoteKind, choice: &SoundChoice, style: SoundStyle) {
-    let samples = choice.file().and_then(|path| self.custom_file(path)).unwrap_or_else(|| self.sounds.voice(style).pick(kind == Pass));
+    let samples = {
+      let this = choice.file().and_then(|path| self.custom_file(path));
+      match this {
+      Some(x) => x,
+      None => (|| self.sounds.voice(style).pick(kind == Pass))(),
+      }
+    };
     self.play_voice(samples, volume);
   }
 
@@ -254,17 +260,17 @@ impl AudioEngine {
     }
   }
 
-  fn custom_file(&self, path: &str) -> Option<&Arc<[f32]>> {
+  fn custom_file(&self, path: &str) -> Option<Arc<[f32]>> {
     match self.custom.get(path)? {
-    CustomSound::Ready(samples) => Some(samples),
+    CustomSound::Ready(samples) => Some(samples.clone()),
     CustomSound::Failed(_) => None,
     }
   }
 
-  fn play_voice(&self, samples: &Arc<[f32]>, volume: f32) {
+  fn play_voice(&self, samples: Arc<[f32]>, volume: f32) {
     let Some(sink) = &self.sink else { return };
     let player = Player::connect_new(sink.mixer());
-    player.append(SharedSamples::new(Arc::clone(samples)));
+    player.append(SharedSamples::new(samples));
     player.set_volume(volume.clamp(0.0, 1.0));
     player.play();
     player.detach();
@@ -400,7 +406,7 @@ struct FeedbackVoice {
 
 impl FeedbackVoice {
   /// Full hit voice, or the lighter pass tap.
-  fn pick(&self, pass: bool) -> &Arc<[f32]> { if pass { &self.pass } else { &self.hit } }
+  fn pick(&self, pass: bool) -> Arc<[f32]> { if pass { self.pass.clone() } else { self.hit.clone() } }
 }
 
 impl FeedbackSounds {
@@ -684,9 +690,9 @@ mod tests {
     assert_eq!(audio.sound_file_error(path), None, "a decoded file reports no error");
     assert_eq!(audio.sound_file_error("never/assigned.wav"), None);
     assert!(audio.sound_file_error(missing).is_some_and(|error| error.contains("无法打开")));
-    let cached = Arc::as_ptr(&audio.custom_file(path).unwrap().clone()).cast::<()>();
+    let cached = audio.custom_file(path).unwrap().clone().as_ptr().cast::<()>();
     audio.load_sound_files([path]);
-    assert_eq!(Arc::as_ptr(audio.custom_file(path).unwrap()).cast::<()>(), cached, "a decoded file is not decoded twice");
+    assert_eq!(audio.custom_file(path).unwrap().as_ptr().cast::<()>(), cached, "a decoded file is not decoded twice");
   }
 
   #[test]
@@ -718,7 +724,7 @@ mod tests {
   #[test]
   fn stretch_audio_preserves_pitch_while_changing_duration() {
     let rate = 48_000.0;
-    let mut sine = Vec::new();
+    let mut sine = vec![];
     for i in 0..(rate as usize * 2) {
       let sample = (std::f32::consts::TAU * 440.0 * i as f32 / rate).sin() * 0.5;
       sine.extend([sample, sample]);

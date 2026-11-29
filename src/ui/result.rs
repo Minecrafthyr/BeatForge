@@ -1,6 +1,9 @@
 use bevy::prelude::*;
+use bevy_egui::egui::scroll_area::ScrollBarVisibility::AlwaysVisible;
 use bevy_egui::{EguiContexts, egui};
+use itertools::Itertools;
 
+use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::open_chart_info;
@@ -29,7 +32,7 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
   egui::Window::new("result").title_bar(false).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(620.0, 630.0)).frame(panel_frame(&data.appearance)).show(ctx, |ui| {
     ui.vertical_centered(|ui| {
       let width = ui.available_width();
-      clipped_label(ui, &result.title, egui::RichText::new(&result.title).size(15.0).color(MUTED), width);
+      ui.clipped_label(&result.title, egui::RichText::new(&result.title).size(15.0).color(MUTED), width);
 
       ui.label(egui::RichText::new(result.grade()).size(74.0).strong().color(grade_color));
       ui.label(egui::RichText::new(format!("{:07}", result.score)).size(30.0).strong().color(TEXT));
@@ -39,22 +42,22 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
     ui.separator();
     ui.add_space(6.0);
     egui::Grid::new("result-stats").num_columns(2).spacing([40.0, 6.0]).show(ui, |ui| {
-      result_row(ui, "完美", result.perfect.to_string(), GOLD);
-      result_row(ui, "良好", result.good.to_string(), egui::Color32::from_rgb(110, 235, 160));
-      result_row(ui, "偏移", result.normal.to_string(), egui::Color32::from_rgb(140, 184, 245));
-      result_row(ui, "错过", result.miss.to_string(), DANGER);
-      result_row(ui, "最大连击", result.max_combo.to_string(), TEXT);
-      result_row(ui, "准确率", format!("{:.2}%", result.accuracy * 100.0), TEXT);
-      result_row(ui, "音符", result.notes.to_string(), MUTED);
-      result_row(ui, "倍速", format!("×{:.2}", result.rate), MUTED);
-      result_row(ui, "平均偏移", result.average_offset_ms.map_or_else(|| "—".to_owned(), |value| format!("{value:+.0} ms")), MUTED);
+      ui.result_row("完美", result.perfect.to_string(), GOLD);
+      ui.result_row("良好", result.good.to_string(), egui::Color32::from_rgb(110, 235, 160));
+      ui.result_row("偏移", result.normal.to_string(), egui::Color32::from_rgb(140, 184, 245));
+      ui.result_row("错过", result.miss.to_string(), DANGER);
+      ui.result_row("最大连击", result.max_combo.to_string(), TEXT);
+      ui.result_row("准确率", format!("{:.2}%", result.accuracy * 100.0), TEXT);
+      ui.result_row("音符", result.notes.to_string(), MUTED);
+      ui.result_row("倍速", format!("×{:.2}", result.rate), MUTED);
+      ui.result_row("平均偏移", result.average_offset_ms.map_or_else(|| "—".to_owned(), |value| format!("{value:+.0} ms")), MUTED);
       if result.autoplay {
         // A demo run may exceed the best score, so a signed delta would be
         // misleading; say plainly that the run was not recorded instead.
-        result_row(ui, "历史最佳", result.best_score.map_or_else(|| "—".to_owned(), |best| format!("{best:07}")), MUTED);
-        result_row(ui, "记录", "自动演示 · 不计入历史".to_owned(), ACCENT);
+        ui.result_row("历史最佳", result.best_score.map_or_else(|| "—".to_owned(), |best| format!("{best:07}")), MUTED);
+        ui.result_row("记录", "自动演示 · 不计入历史".to_owned(), ACCENT);
       } else {
-        result_row(ui, "历史最佳", result.best_score.map_or_else(|| "首次游玩".to_owned(), |best| format!("{best:07}")), MUTED);
+        ui.result_row("历史最佳", result.best_score.map_or_else(|| "首次游玩".to_owned(), |best| format!("{best:07}")), MUTED);
         let (delta_text, delta_color) = match result.best_score {
         Some(best) => {
           let delta = result.score as i64 - best as i64;
@@ -71,7 +74,7 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
         }
         None => ("—".to_owned(), MUTED),
         };
-        result_row(ui, "与最佳差值", delta_text, delta_color);
+        ui.result_row("与最佳差值", delta_text, delta_color);
       }
     });
     ui.add_space(10.0);
@@ -85,7 +88,7 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
         data.result_loop_remaining = if looping { RESULT_LOOP_DELAY } else { 0.0 };
       }
       if looping {
-        hint(ui, format!("{:.0} 秒后自动重开", data.result_loop_remaining.max(0.0).ceil()));
+        ui.hint(format!("{:.0} 秒后自动重开", data.result_loop_remaining.max(0.0).ceil()));
       }
     });
     ui.add_space(8.0);
@@ -108,12 +111,6 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
   } else {
     data.result = Some(result);
   }
-}
-
-fn result_row(ui: &mut egui::Ui, label: &str, value: String, color: egui::Color32) {
-  ui.label(egui::RichText::new(label).size(13.0).color(MUTED));
-  ui.label(egui::RichText::new(value).size(14.0).strong().color(color));
-  ui.end_row();
 }
 
 /// Overlay listing previously opened files. Entered from either the menu or
@@ -152,11 +149,11 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
 
     if entries.is_empty() {
       ui.add_space(10.0);
-      hint(ui, "还没有打开过可重新载入的文件。载入音频或视频后会自动记录在这里。");
+      ui.hint("还没有打开过可重新载入的文件。载入音频或视频后会自动记录在这里。");
       ui.add_space(10.0);
     } else {
       let mut when = String::new();
-      egui::ScrollArea::vertical().max_height(250.0).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
+      egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).scroll_bar_visibility(AlwaysVisible).show(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
           let is_selected = selected == Some(index);
           ui.horizontal(|ui| {
@@ -191,7 +188,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
           });
           let missing = !std::path::Path::new(&entry.path).is_file();
           let path_width = ui.available_width().max(80.0);
-          clipped_label(ui, &entry.path, egui::RichText::new(&entry.path).size(10.5).color(if missing { DANGER } else { MUTED }), path_width);
+          ui.clipped_label(&entry.path, egui::RichText::new(&entry.path).size(10.5).color(if missing { DANGER } else { MUTED }), path_width);
           if pending_delete == Some(index) {
             ui.horizontal(|ui| {
               ui.label(egui::RichText::new(format!("删除《{}》的全部谱面设置与游玩历史？此操作不可撤销。", entry.title)).size(11.5).color(DANGER));
@@ -210,7 +207,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
       });
     }
 
-    section_separator(ui);
+    ui.section_separator();
     if let Some(entry) = selected.and_then(|index| entries.get(index)) {
       let song = crate::song::load_song(entry.hash);
       let missing = !std::path::Path::new(&entry.path).is_file();
@@ -224,17 +221,10 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
         ui.label(egui::RichText::new(if missing { "文件不存在" } else { "文件存在" }).size(10.5).color(if missing { DANGER } else { MUTED }));
       });
       if !song.charts.is_empty() {
-        let mut names = String::from("谱面设置：");
-        for (index, chart) in song.charts.iter().take(6).enumerate() {
-          if index > 0 {
-            names.push_str(" · ");
-          }
-          names.push_str(&chart.name);
-        }
-        hint(ui, names);
+        ui.hint("谱面设置：".to_string() + &song.charts.iter().take(6).map(|chart| &chart.name).join(" · "));
       }
     } else {
-      hint(ui, "选择一条记录查看它的谱面设置与游玩记录。");
+      ui.hint("选择一条记录查看它的谱面设置与游玩记录。");
     }
 
     ui.add_space(6.0);
@@ -243,7 +233,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
       if remove_button.clicked() {
         remove = selected;
       }
-      hint(ui, "“删除”会移除磁盘上的谱面资料；“仅移除记录”只从列表隐藏。");
+      ui.hint("“删除”会移除磁盘上的谱面资料；“仅移除记录”只从列表隐藏。");
     });
     if let Some(error) = &panel.error {
       ui.label(egui::RichText::new(error).size(11.5).color(DANGER));

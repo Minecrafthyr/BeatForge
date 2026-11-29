@@ -108,11 +108,11 @@ fn write_song(path: &Path, data: &SongData) -> Result<(), String> {
 pub struct SongData {
   /// Player-facing song name. Empty means "use the media metadata title";
   /// it is independent of the file name and path.
-  pub name: String,
+  pub name: String = String::new(),
   /// Saved chart presets. The implicit default chart is never stored here.
-  pub charts: Vec<ChartSetting>,
+  pub charts: Vec<ChartSetting> = vec![],
   /// Newest plays are appended at the end.
-  pub history: Vec<PlayRecord>,
+  pub history: Vec<PlayRecord> = vec![],
 }
 
 impl SongData {
@@ -131,56 +131,32 @@ pub struct ChartSetting {
   pub name: String,
   /// Custom background path. Only meaningful for audio-only media, because a
   /// video already supplies its own picture.
-  pub background: Option<String>,
-  pub difficulty: u8,
-  pub merge_channels: usize,
-  pub lanes_per_channel: usize,
+  pub background: Option<String> = None,
+  pub difficulty: u8 = 5,
+  pub merge_channels: usize = 2,
+  pub lanes_per_channel: usize = 2,
   pub gain_bands: Vec<BandGain>,
   pub gate_bands: Vec<BandGate>,
-  pub lane_style: LaneStyle,
-  pub lane_alpha: f32,
-  pub lane_colors: LaneColorSet,
-  pub note_colors: LaneColorSet,
-  pub key_colors: LaneColorSet,
-  pub note_pass_colors: LaneColorSet,
-  pub note_hit_colors: LaneColorSet,
-  pub note_hold_colors: LaneColorSet,
-  pub lane_keys: Vec<String>,
+  pub lane_style: LaneStyle = LaneStyle::Bar,
+  pub lane_alpha: f32 = 0.16,
+  pub lane_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub key_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_pass_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_hit_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_hold_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub lane_keys: Vec<String> = vec![],
   /// Version-2 solid note-kind colors, migrated into the per-kind color sets.
   #[serde(default, rename = "note_pass_color", skip_serializing)]
-  pub legacy_note_pass_color: Option<[f32; 3]>,
+  pub legacy_note_pass_color: Option<[f32; 3]> = None,
   #[serde(default, rename = "note_hit_color", skip_serializing)]
-  pub legacy_note_hit_color: Option<[f32; 3]>,
+  pub legacy_note_hit_color: Option<[f32; 3]> = None,
   #[serde(default, rename = "note_hold_color", skip_serializing)]
-  pub legacy_note_hold_color: Option<[f32; 3]>,
+  pub legacy_note_hold_color: Option<[f32; 3]> = None,
 }
 
 impl Default for ChartSetting {
-  fn default() -> Self {
-    let params = Params::default();
-    let appearance = Appearance::default();
-    Self {
-      name: "谱面设置 1".into(),
-      background: None,
-      difficulty: params.difficulty,
-      merge_channels: params.merge_channels,
-      lanes_per_channel: params.lanes_per_channel,
-      gain_bands: default_gain_bands(),
-      gate_bands: default_gate_bands(),
-      lane_style: appearance.lane_style,
-      lane_alpha: appearance.lane_alpha,
-      lane_colors: appearance.lane_colors,
-      note_colors: appearance.note_colors,
-      key_colors: appearance.key_colors,
-      note_pass_colors: appearance.note_pass_colors,
-      note_hit_colors: appearance.note_hit_colors,
-      note_hold_colors: appearance.note_hold_colors,
-      lane_keys: appearance.lane_keys,
-      legacy_note_pass_color: None,
-      legacy_note_hit_color: None,
-      legacy_note_hold_color: None,
-    }
-  }
+  fn default() -> Self { Self { name: "谱面设置 1".into(), gain_bands: default_gain_bands(), gate_bands: default_gate_bands(), .. } }
 }
 
 impl ChartSetting {
@@ -265,20 +241,20 @@ impl ChartSetting {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayRecord {
-  pub timestamp: u64,
-  pub score: u64,
-  pub accuracy: f32,
-  pub perfect: u32,
-  pub good: u32,
-  pub normal: u32,
-  pub miss: u32,
-  pub max_combo: u32,
-  pub notes: u32,
-  pub rate: f32,
-  pub difficulty: u8,
-  pub full_combo: bool,
-  pub average_offset_ms: Option<f32>,
-  pub chart: Option<String>,
+  pub timestamp: u64 = 0,
+  pub score: u64 = 0,
+  pub accuracy: f32 = 0.0,
+  pub perfect: u32 = 0,
+  pub good: u32 = 0,
+  pub normal: u32 = 0,
+  pub miss: u32 = 0,
+  pub max_combo: u32 = 0,
+  pub notes: u32 = 0,
+  pub rate: f32 = 0.0,
+  pub difficulty: u8 = 0,
+  pub full_combo: bool = false,
+  pub average_offset_ms: Option<f32> = None,
+  pub chart: Option<String> = None,
 }
 
 impl PlayRecord {
@@ -481,7 +457,7 @@ mod tests {
   #[test]
   fn autoplay_runs_are_not_recorded_in_the_history() {
     let path = song_path(hash_bytes(b"autoplay-test"));
-    let manual = SongData { history: vec![PlayRecord { score: 4321, accuracy: 0.9, ..Default::default() }], ..Default::default() };
+    let manual = SongData { history: vec![PlayRecord { score: 4321, accuracy: 0.9, .. }], .. };
     write_song(&path, &manual).unwrap();
     let hash = hash_bytes(b"autoplay-test");
     assert_eq!(song_path(hash), path, "the test writes to the song's real location");
@@ -507,7 +483,7 @@ mod tests {
   fn renaming_and_deleting_a_chart_updates_the_recent_entry_and_the_disk() {
     let hash = hash_bytes(b"rename-delete-test");
     let path = song_path(hash);
-    write_song(&path, &SongData { name: "原名称".into(), ..Default::default() }).unwrap();
+    write_song(&path, &SongData { name: "原名称".into(), .. }).unwrap();
     let mut data = AppData::new(&crate::app::StartOptions::default());
     data.song_hash = Some(hash);
     data.song = read_song(&path);
@@ -528,7 +504,7 @@ mod tests {
   fn clearing_the_history_keeps_the_presets_and_the_semantics_of_the_disk_file() {
     let hash = hash_bytes(b"clear-history-test");
     let path = song_path(hash);
-    write_song(&path, &SongData { charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 2000, ..Default::default() }], ..Default::default() }).unwrap();
+    write_song(&path, &SongData { charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 2000, .. }], .. }).unwrap();
     let mut data = AppData::new(&crate::app::StartOptions::default());
     data.song_hash = Some(hash);
     data.song = read_song(&path);
@@ -565,7 +541,7 @@ mod tests {
     setting.note_colors.set_override(1, [0.4, 0.9, 0.1]);
     setting.note_hit_colors.solid = Some([0.8, 0.2, 0.1]);
     setting.lane_keys = vec!["A".into(), "B".into()];
-    let data = SongData { charts: vec![setting.clone()], history: vec![PlayRecord { score: 100, accuracy: 0.98, ..Default::default() }], ..Default::default() };
+    let data = SongData { charts: vec![setting.clone()], history: vec![PlayRecord { score: 100, accuracy: 0.98, .. }], .. };
     let text = serde_json::to_string(&data).unwrap();
     let decoded: SongData = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.charts, vec![setting]);
@@ -586,7 +562,7 @@ mod tests {
   fn opening_a_song_keeps_its_custom_name_and_starts_preset_names_at_the_index() {
     let hash = hash_bytes(b"song-name-test");
     let path = song_path(hash);
-    write_song(&path, &SongData { name: "自定义曲名".into(), charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], ..Default::default() }).unwrap();
+    write_song(&path, &SongData { name: "自定义曲名".into(), charts: vec![ChartSetting { name: "谱面设置 1".into(), ..ChartSetting::default() }], .. }).unwrap();
     let mut data = AppData::new(&crate::app::StartOptions::default());
     data.open_song(hash, "文件名标题", 2);
     assert_eq!(data.song_name(), "自定义曲名");
@@ -624,8 +600,7 @@ mod tests {
 
   #[test]
   fn best_record_prefers_score_then_accuracy() {
-    let data =
-      SongData { history: vec![PlayRecord { score: 500, accuracy: 0.99, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.90, ..Default::default() }, PlayRecord { score: 700, accuracy: 0.95, ..Default::default() }], ..Default::default() };
+    let data = SongData { history: vec![PlayRecord { score: 500, accuracy: 0.99, .. }, PlayRecord { score: 700, accuracy: 0.90, .. }, PlayRecord { score: 700, accuracy: 0.95, .. }], .. };
     let best = data.best().unwrap();
     assert_eq!(best.score, 700);
     assert!((best.accuracy - 0.95).abs() < 1e-6);
@@ -635,7 +610,7 @@ mod tests {
   #[test]
   fn song_files_round_trip_on_disk() {
     let path = std::env::temp_dir().join(format!("beatforge-song-{}-{}.json", std::process::id(), hash_bytes(b"temp")));
-    let data = SongData { name: "磁盘测试曲目".into(), charts: vec![ChartSetting { name: "磁盘测试".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 4321, accuracy: 0.9, ..Default::default() }] };
+    let data = SongData { name: "磁盘测试曲目".into(), charts: vec![ChartSetting { name: "磁盘测试".into(), ..ChartSetting::default() }], history: vec![PlayRecord { score: 4321, accuracy: 0.9, .. }] };
     write_song(&path, &data).unwrap();
     let decoded = read_song(&path);
     assert_eq!(decoded.charts[0].name, "磁盘测试");

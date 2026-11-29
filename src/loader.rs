@@ -144,14 +144,14 @@ pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
   // Drain stderr concurrently so a chatty failure cannot fill the pipe and
   // deadlock the decoder while stdout is still being read.
   let stderr_reader = std::thread::spawn(move || {
-    let mut text = Vec::new();
+    let mut text = vec![];
     if let Some(mut stderr) = stderr {
       _ = stderr.read_to_end(&mut text);
     }
     text
   });
 
-  let mut samples = Vec::new();
+  let mut samples = vec![];
   let mut pending = Vec::with_capacity(64 * 1024 + 3);
   let mut buffer = [0u8; 64 * 1024];
   loop {

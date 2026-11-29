@@ -114,41 +114,6 @@ pub(super) fn apply_contrast_style(ctx: &egui::Context, appearance: &Appearance)
   ctx.style_mut_of(egui::Theme::Dark, |style| style.visuals.override_text_color = Some(color));
 }
 
-pub(super) fn heading(ui: &mut egui::Ui, text: impl Into<String>) {
-  ui.label(egui::RichText::new(text).size(13.0).strong().color(egui::Color32::from_rgb(174, 184, 212)));
-  ui.add_space(2.0);
-}
-
-pub(super) fn hint(ui: &mut egui::Ui, text: impl Into<String>) { ui.label(egui::RichText::new(text).size(11.5).color(MUTED)); }
-
-/// One-line label that elides anything past `max_width`, keeping very long
-/// titles and paths from widening fixed-size panels. The full text is shown on
-/// hover.
-pub(super) fn clipped_label(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>, rich: egui::RichText, max_width: f32) -> egui::Response {
-  let width = max_width.min(ui.available_width()).max(1.0);
-  let layout = egui::Layout::left_to_right(egui::Align::Center);
-  let response = ui.allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), layout, |ui| ui.add(egui::Label::new(rich).truncate())).inner;
-  response.on_hover_text(text)
-}
-
-pub(super) fn section_separator(ui: &mut egui::Ui) {
-  ui.add_space(4.0);
-  let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-  ui.painter().hline(rect.x_range(), rect.center().y, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(200, 220, 250, 120)));
-  ui.add_space(3.0);
-}
-
-/// Starts a settings section. A separator is drawn before every heading except
-/// the very first one.
-pub(super) fn section(ui: &mut egui::Ui, text: &str, first: &mut bool) {
-  if *first {
-    *first = false;
-  } else {
-    section_separator(ui);
-  }
-  heading(ui, text);
-}
-
 pub(super) struct Tip {
   pub(super) title: &'static str,
   pub(super) detail: &'static str,
@@ -172,12 +137,6 @@ pub(super) fn explain(response: &egui::Response, tip: &Tip) {
   });
 }
 
-pub(super) fn label_tip(ui: &mut egui::Ui, text: &str, tip: &Tip) -> egui::Response {
-  let response = ui.label(text);
-  explain(&response, tip);
-  response
-}
-
 pub(super) fn origin_color(origin: Origin) -> egui::Color32 {
   match origin {
   Origin::Default => MUTED,
@@ -185,30 +144,6 @@ pub(super) fn origin_color(origin: Origin) -> egui::Color32 {
   Origin::Chart => GOLD,
   Origin::Manual => TEXT,
   }
-}
-
-/// Small chip showing where an option is inherited from. Clicking it lists the
-/// four layers and applies the selected layer's value.
-pub(super) fn source_chip(ui: &mut egui::Ui, data: &mut AppData, field: Field) -> bool {
-  let current = data.origin(field);
-  let label = egui::RichText::new(current.short()).size(9.5).color(origin_color(current));
-  let has_chart = data.layers.chart.is_some();
-  let mut switched = false;
-  let response = ui.menu_button(label, |ui| {
-    ui.set_max_width(280.0);
-    ui.label(egui::RichText::new("继承来源").size(12.0).strong().color(ACCENT));
-    for origin in Origin::ALL {
-      let available = origin != Origin::Chart || has_chart;
-      let text = if available { format!("{} · {}", origin.label(), origin.description()) } else { format!("{} · 未载入", origin.label()) };
-      if ui.add_enabled(available, egui::Button::new(text).selected(current == origin)).clicked() {
-        data.select_origin(field, origin);
-        ui.close();
-        switched = true;
-      }
-    }
-  });
-  response.response.on_hover_text(format!("来源：{}（{}）· 点击切换继承层", current.label(), current.description()));
-  switched
 }
 
 pub(super) fn manual_on_change(data: &mut AppData, field: Field, response: &egui::Response) {

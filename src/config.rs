@@ -9,19 +9,19 @@ use crate::app::Appearance;
 use crate::input::KeyMode;
 
 /// A frequency band that contributes to the onset score, weighted by `gain`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BandGain {
-  pub range: Range<f32>,
-  pub gain: f32,
+  pub range: Range<f32> = 25.0..120.0,
+  pub gain: f32 = 1.0,
 }
 
 /// A frequency band that only passes onsets above an absolute energy threshold.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BandGate {
-  pub range: Range<f32>,
-  pub threshold: f32,
+  pub range: Range<f32> = 25.0..120.0,
+  pub threshold: f32 = 0.5,
 }
 
 impl BandGain {
@@ -29,17 +29,9 @@ impl BandGain {
   pub fn new(start: f32, end: f32, gain: f32) -> Self { Self { range: start.min(end)..start.max(end), gain: gain.max(0.0) } }
 }
 
-impl Default for BandGain {
-  fn default() -> Self { Self::new(25.0, 120.0, 1.0) }
-}
-
 impl BandGate {
   /// Creates a gate band; the range is normalized so `start <= end`.
   pub fn new(start: f32, end: f32, threshold: f32) -> Self { Self { range: start.min(end)..start.max(end), threshold: threshold.clamp(0.0, 1.0) } }
-}
-
-impl Default for BandGate {
-  fn default() -> Self { Self::new(25.0, 120.0, 0.5) }
 }
 
 /// Lowest judgement a run may receive before it is restarted automatically.
@@ -213,87 +205,60 @@ impl NoteSoundMap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Params {
-  pub difficulty: u8,
+  pub difficulty: u8 = 5,
   /// Desired number of analysis / lane channels after merging.
-  pub merge_channels: usize,
-  pub lanes_per_channel: usize,
+  pub merge_channels: usize = 2,
+  pub lanes_per_channel: usize = 2,
   /// Scroll speed in world pixels per second.
-  pub note_speed: f32,
+  pub note_speed: f32 = 820.0,
   /// Multiplier applied to the 80/100/120 ms judgement windows.
-  pub leniency_scale: f32,
+  pub leniency_scale: f32 = 1.0,
   /// Manual playback rate for the audio and the chart clock.
-  pub rate: f32,
-  pub leniency_mult: f32,
-  pub note_speed_mult: f32,
+  pub rate: f32 = 1.0,
+  pub leniency_mult: f32 = 1.0,
+  pub note_speed_mult: f32 = 1.0,
   /// Shifts judgement in milliseconds without moving the notes. Positive
   /// values judge later, compensating for audio heard after the picture.
-  pub hit_offset_ms: f32,
+  pub hit_offset_ms: f32 = 0.0,
   /// Multiplier applied to every note sprite.
-  pub note_size_mult: f32,
+  pub note_size_mult: f32 = 1.0,
   /// Playback volume multiplier (1.0 = the previous default loudness).
-  pub volume: f32,
+  pub volume: f32 = 1.0,
   /// Normalize tracks by the median short-time loudness before playback.
-  pub auto_volume: bool,
-  pub disable_video: bool,
-  pub autoplay: bool,
+  pub auto_volume: bool = true,
+  pub disable_video: bool = false,
+  pub autoplay: bool = false,
   /// Play a short feedback sound whenever a hit or pass note is collected.
-  pub hit_sound: bool,
+  pub hit_sound: bool = true,
   /// Timbre of the hit and pass feedback sounds.
-  pub sound_style: SoundStyle,
+  pub sound_style: SoundStyle = SoundStyle::Crisp,
   /// Per-note-kind feedback sounds; kinds left empty follow `sound_style`.
-  pub note_sounds: NoteSoundMap,
+  pub note_sounds: NoteSoundMap = NoteSoundMap { pass: None, hit: None, hold: None },
   /// Automatically replay the song after a short result pause instead of
   /// waiting for the player to start the next run.
-  pub loop_song: bool,
+  pub loop_song: bool = false,
   /// Restart the run as soon as a judgement below this threshold appears.
-  pub restart_threshold: RestartThreshold,
+  pub restart_threshold: RestartThreshold = RestartThreshold::Off,
   /// Pause the song when the window loses focus / is hidden. Rendering is
   /// suspended in the background regardless of this option.
-  pub background_pause: bool,
+  pub background_pause: bool = false,
   /// How physical keys are matched to lanes during judgement.
-  pub key_mode: KeyMode,
+  pub key_mode: KeyMode = KeyMode::Strict,
   /// Automatically derived target notes per second.
-  pub density: f32,
+  pub density: f32 = 3.1,
   /// Automatically derived probability that a low-frequency onset becomes a hold.
-  pub hold_ratio: f32,
+  pub hold_ratio: f32 = 0.228,
+  /// Built by [`Default`]; the preset bands are not const.
   pub gain_bands: Vec<BandGain>,
   pub gate_bands: Vec<BandGate>,
 }
 
 impl Default for Params {
   fn default() -> Self {
-    let mut p = Self {
-      difficulty: 5,
-      merge_channels: 2,
-      lanes_per_channel: 2,
-      note_speed: 790.0,
-      leniency_scale: 1.0,
-      rate: 1.0,
-      leniency_mult: 1.0,
-      note_speed_mult: 1.0,
-      hit_offset_ms: 0.0,
-      note_size_mult: 1.0,
-      volume: 1.0,
-      auto_volume: true,
-      disable_video: false,
-      autoplay: false,
-      hit_sound: true,
-      sound_style: SoundStyle::default(),
-      note_sounds: NoteSoundMap::default(),
-      loop_song: false,
-      restart_threshold: RestartThreshold::Off,
-      background_pause: false,
-      key_mode: KeyMode::Strict,
-      density: 3.1,
-      hold_ratio: 0.228,
-      gain_bands: vec![],
-      gate_bands: vec![],
-    };
-    p.gain_bands = default_gain_bands();
-    p.gate_bands = default_gate_bands();
-    let difficulty = p.difficulty;
-    crate::difficulty::apply(&mut p, difficulty);
-    p
+    let mut params = Self { gain_bands: default_gain_bands(), gate_bands: default_gate_bands(), .. };
+    let difficulty = params.difficulty;
+    crate::difficulty::apply(&mut params, difficulty);
+    params
   }
 }
 
@@ -550,7 +515,7 @@ mod tests {
     assert_eq!(p.hit_offset(), 0.2);
     p.hit_offset_ms = -9_000.0;
     assert_eq!(p.hit_offset(), -0.2);
-    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: Vec::new() }).unwrap();
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: vec![] }).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.params.hit_offset_ms, -9_000.0);
   }
@@ -613,7 +578,7 @@ mod tests {
     p.loop_song = true;
     p.restart_threshold = RestartThreshold::Good;
     p.background_pause = false;
-    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: Vec::new() }).unwrap();
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: vec![] }).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert!(decoded.params.loop_song);
     assert_eq!(decoded.params.restart_threshold, RestartThreshold::Good);
@@ -761,7 +726,7 @@ mod tests {
 
   #[test]
   fn recent_songs_dedupe_by_hash_and_keep_the_newest_first() {
-    let mut recent = Vec::new();
+    let mut recent = vec![];
     assert_eq!(record_recent(&mut recent, "/old/a.flac".into(), 1, "A".into(), 10), None);
     assert_eq!(record_recent(&mut recent, "/new/a.flac".into(), 1, "A2".into(), 20), None);
     assert_eq!(recent.len(), 1);
@@ -775,7 +740,7 @@ mod tests {
 
   #[test]
   fn changed_file_hash_adds_a_record_and_reports_it() {
-    let mut recent = Vec::new();
+    let mut recent = vec![];
     record_recent(&mut recent, "/song.flac".into(), 1, "Song".into(), 10);
     let notice = record_recent(&mut recent, "/song.flac".into(), 2, "Song".into(), 20).unwrap();
     assert!(notice.contains("哈希 0000000000000001 → 0000000000000002"));
@@ -786,7 +751,7 @@ mod tests {
 
   #[test]
   fn recent_song_limit_is_enforced() {
-    let mut recent = Vec::new();
+    let mut recent = vec![];
     for hash in 0..(RECENT_LIMIT as u64 + 5) {
       record_recent(&mut recent, format!("/track-{hash}.flac"), hash, format!("Track {hash}"), hash);
     }

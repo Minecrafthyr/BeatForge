@@ -4,11 +4,11 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, egui};
 
+use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::*;
 use crate::app::{AppData, ChartInfoPanel, FilePicker, PreviewPanel, RecentPanel, Screen, SettingsPanel};
-use crate::chart::Chart;
 use crate::difficulty;
 use crate::tuning::Field;
 
@@ -33,7 +33,7 @@ pub fn menu_ui(
       ui.horizontal(|ui| {
         ui.vertical(|ui| {
           ui.label(egui::RichText::new("BEATFORGE").size(27.0).strong().color(ACCENT));
-          hint(ui, "把声音变成可以玩的谱面");
+          ui.hint("把声音变成可以玩的谱面");
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
           ui.label(egui::RichText::new("v0.1  ·  Bevy 0.20").size(11.0).color(MUTED));
@@ -48,7 +48,7 @@ pub fn menu_ui(
         let left = &mut left_slice[0];
         let right = &mut right_slice[0];
 
-        heading(left, "难度");
+        left.section_heading("难度");
         let mut level = data.params.difficulty;
         let level_label = difficulty::label(level);
         let slider = left.add(egui::Slider::new(&mut level, 1..=10).show_value(false).text(level_label));
@@ -65,22 +65,22 @@ pub fn menu_ui(
         });
         left.add_space(6.0);
 
-        heading(left, "媒体");
+        left.section_heading("媒体");
         card(&data.appearance).show(left, |ui| {
           if let Some(media) = &data.media {
-            clipped_label(ui, &song_name, egui::RichText::new(&song_name).size(15.0).strong().color(TEXT), ui.available_width());
+            ui.clipped_label(&song_name, egui::RichText::new(&song_name).size(15.0).strong().color(TEXT), ui.available_width());
             let mut meta = String::new();
             format_time_into(media.duration(), &mut meta);
             _ = write!(meta, "  ·  {}", format_channels(media.info.audio_channels));
             if media.info.has_video {
               _ = write!(meta, "  ·  视频 {}×{}", media.info.width, media.info.height);
             }
-            hint(ui, &meta);
+            ui.hint(&meta);
           }
           ui.add_space(4.0);
           if data.is_loading() {
             ui.add(egui::ProgressBar::new(data.progress).desired_width(ui.available_width()).show_percentage());
-            hint(ui, &data.status);
+            ui.hint(&data.status);
           } else {
             ui.horizontal(|ui| {
               let demo = ui.button("内置演示");
@@ -115,8 +115,8 @@ pub fn menu_ui(
         });
         left.add_space(6.0);
 
-        heading(left, "玩法");
-        card(&data.appearance).show(left, |ui| play_options_ui(ui, data));
+        left.section_heading("玩法");
+        card(&data.appearance).show(left, |ui| ui.play_options_ui(data));
         left.add_space(6.0);
 
         let can_preview = data.media.is_some() && data.chart.as_ref().is_some_and(|chart| !chart.notes.is_empty()) && !data.is_loading();
@@ -138,14 +138,14 @@ pub fn menu_ui(
         left.add_space(4.0);
 
         right.vertical(|ui| {
-          heading(ui, "预览");
+          ui.section_heading("预览");
           card(&data.appearance).show(ui, |ui| {
-            waveform(ui, data);
+            ui.waveform(data);
             ui.add_space(6.0);
             if let Some(media) = &data.media {
               ui.horizontal(|ui| {
                 let width = (ui.available_width() - 62.0).max(80.0);
-                clipped_label(ui, &song_name, egui::RichText::new(&song_name).size(14.0).strong(), width);
+                ui.clipped_label(&song_name, egui::RichText::new(&song_name).size(14.0).strong(), width);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                   let mut time = String::new();
                   format_time_into(media.duration(), &mut time);
@@ -166,37 +166,37 @@ pub fn menu_ui(
             });
           });
           ui.add_space(6.0);
-          heading(ui, "谱面");
+          ui.section_heading("谱面");
           card(&data.appearance).show(ui, |ui| {
             if let Some(chart) = &data.chart {
-              density(ui, chart);
+              ui.density(chart);
               ui.add_space(6.0);
               let (pass, hit, hold) = chart.counts();
               ui.add_space(4.0);
               let mut line = String::new();
               _ = write!(line, "{} 声道 × {} 列 · BPM {:.1}", chart.channels, chart.lanes_per_channel, chart.bpm);
-              hint(ui, &line);
+              ui.hint(&line);
               line.clear();
               line.push_str("按键 ");
               data.appearance.write_lane_labels(chart.lane_count.min(8), "  ", &mut line);
-              hint(ui, &line);
+              ui.hint(&line);
               let mut value = String::new();
               let stats = ui.horizontal_wrapped(|ui| {
                 value.clear();
                 _ = write!(value, "{}", chart.notes.len());
-                stat(ui, "音符", &value);
+                ui.stat("音符", &value);
                 value.clear();
                 _ = write!(value, "{:.1}", chart.nps());
-                stat(ui, "NPS", &value);
+                ui.stat("NPS", &value);
                 value.clear();
                 _ = write!(value, "{pass}");
-                stat(ui, "经过", &value);
+                ui.stat("经过", &value);
                 value.clear();
                 _ = write!(value, "{hit}");
-                stat(ui, "打击", &value);
+                ui.stat("打击", &value);
                 value.clear();
                 _ = write!(value, "{hold}");
-                stat(ui, "长按", &value);
+                ui.stat("长按", &value);
               });
               explain(&stats.response, &TIP_NOTES);
             }
@@ -214,7 +214,7 @@ pub fn menu_ui(
             next.set(Screen::Game);
           }
           if data.dirty {
-            hint(ui, "参数已修改，开始时会重新生成谱面。");
+            ui.hint("参数已修改，开始时会重新生成谱面。");
           }
         });
       });
@@ -223,7 +223,7 @@ pub fn menu_ui(
       ui.separator();
       ui.horizontal(|ui| {
         let width = (ui.available_width() - 150.0).max(120.0);
-        clipped_label(ui, &data.status, egui::RichText::new(&data.status).size(11.5).color(MUTED), width);
+        ui.clipped_label(&data.status, egui::RichText::new(&data.status).size(11.5).color(MUTED), width);
         if let Some(error) = config.as_deref().and_then(|sync| sync.error.as_deref()) {
           ui.label(egui::RichText::new(error).size(11.0).color(DANGER));
         }
@@ -237,60 +237,6 @@ pub fn menu_ui(
   );
   if regenerate {
     data.regenerate();
-  }
-}
-
-fn stat(ui: &mut egui::Ui, label: &str, value: &str) {
-  ui.vertical(|ui| {
-    ui.set_width(54.0);
-    ui.vertical_centered(|ui| {
-      ui.label(egui::RichText::new(value).size(18.0).strong().color(TEXT));
-      ui.label(egui::RichText::new(label).size(10.0).color(MUTED));
-    });
-  });
-}
-
-fn waveform(ui: &mut egui::Ui, data: &AppData) {
-  let width = ui.available_width();
-  let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 78.0), egui::Sense::hover());
-  let painter = ui.painter_at(rect);
-  painter.rect_filled(rect, 8.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8));
-  painter.rect_stroke(rect, 8.0, egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(220, 235, 255, 36)), egui::StrokeKind::Inside);
-  let Some(media) = &data.media else {
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, "等待声音", egui::FontId::proportional(13.0), MUTED);
-    return;
-  };
-  let mid = rect.center().y;
-  painter.line_segment([egui::pos2(rect.left() + 8.0, mid), egui::pos2(rect.right() - 8.0, mid)], egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(220, 235, 255, 40)));
-  let samples = &media.analysis.waveform;
-  if samples.is_empty() {
-    return;
-  }
-  let usable = (width - 16.0).max(1.0);
-  for (index, sample) in samples.iter().enumerate() {
-    let x = rect.left() + 8.0 + usable * index as f32 / samples.len() as f32;
-    let amplitude = sample.abs().min(1.0) * 32.0;
-    painter.line_segment([egui::pos2(x, mid - amplitude), egui::pos2(x, mid + amplitude)], egui::Stroke::new(1.0, egui::Color32::from_rgb(83, 197, 235)));
-  }
-}
-
-fn density(ui: &mut egui::Ui, chart: &Chart) {
-  let width = ui.available_width();
-  let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 64.0), egui::Sense::hover());
-  let painter = ui.painter_at(rect);
-  painter.rect_filled(rect, 8.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8));
-  const BINS: usize = 64;
-  let mut counts = [0u32; BINS];
-  for note in &chart.notes {
-    let normalized = (note.time / chart.duration.max(0.01)).clamp(0.0, 0.999);
-    counts[(normalized * BINS as f32) as usize] += 1;
-  }
-  let max = counts.iter().copied().max().unwrap_or(1).max(1) as f32;
-  let bar_width = (width - 16.0) / BINS as f32;
-  for (index, count) in counts.iter().enumerate() {
-    let height = 7.0 + (*count as f32 / max) * 46.0;
-    let x = rect.left() + 8.0 + index as f32 * bar_width;
-    painter.line_segment([egui::pos2(x, rect.bottom() - 8.0), egui::pos2(x, rect.bottom() - 8.0 - height)], egui::Stroke::new(bar_width.max(1.0) * 0.8, egui::Color32::from_rgb(122, 108, 244)));
   }
 }
 

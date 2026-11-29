@@ -1,5 +1,7 @@
 //! BeatForge: turn audio into a rhythm-game chart, then play it.
 
+#![feature(default_field_values)]
+
 pub mod analysis;
 pub mod app;
 pub mod audio;

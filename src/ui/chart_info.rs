@@ -2,11 +2,12 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, egui};
 
+use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::*;
 use crate::app::{AppData, ChartInfoPanel, RecentPanel};
-use crate::song::{PlayRecord, next_chart_name, save_song_data};
+use crate::song::{next_chart_name, save_song_data};
 
 fn close_chart_info(data: &mut AppData, panel: &mut ChartInfoPanel) {
   panel.open = false;
@@ -57,7 +58,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
       ui.add_space(4.0);
       ui.separator();
       egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(540.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible).show(ui, |ui| {
-        section(ui, "曲目", &mut first);
+        ui.section("曲目", &mut first);
         let has_song = target.is_some();
         ui.add_enabled_ui(has_song, |ui| {
           ui.horizontal(|ui| {
@@ -73,7 +74,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
             path_changed |= response.changed();
           });
           if !has_path {
-            hint(ui, "没有可修改的文件路径（内置演示，或该记录已从列表移除）。");
+            ui.hint("没有可修改的文件路径（内置演示，或该记录已从列表移除）。");
           }
         });
         if !has_song {
@@ -85,7 +86,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
           info.on_hover_text(format!("谱面数据：{}", crate::song::song_path(hash).display()));
         }
 
-        section(ui, "谱面设置", &mut first);
+        ui.section("谱面设置", &mut first);
         ui.add_enabled_ui(has_song, |ui| {
           ui.horizontal(|ui| {
             ui.label("谱面设置名称");
@@ -112,7 +113,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
             }
           });
           if has_song && !current {
-            hint(ui, "这条谱面记录不属于正在游玩的曲目；先在“切换谱面”中打开它，才能载入或保存谱面设置。");
+            ui.hint("这条谱面记录不属于正在游玩的曲目；先在“切换谱面”中打开它，才能载入或保存谱面设置。");
           }
         });
         if panel.song.charts.is_empty() && has_song {
@@ -135,7 +136,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
               load_chart = Some(index);
             }
             chart.summary_into(&mut summary);
-            hint(ui, &summary);
+            ui.hint(&summary);
             let response = ui.add_enabled(current, egui::Button::new("载入").small());
             explain(&response, &TIP_CHART_LIST);
             if response.clicked() {
@@ -155,13 +156,13 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
           ui.label(egui::RichText::new(notice).size(11.5).color(GOLD));
         }
 
-        section(ui, "游玩历史", &mut first);
+        ui.section("游玩历史", &mut first);
         let has_history = !panel.song.history.is_empty();
         ui.horizontal(|ui| {
           if let Some(best) = panel.song.best() {
             ui.label(egui::RichText::new(format!("最佳 {:07} · {:.2}% · 难度 {}", best.score, best.accuracy * 100.0, best.difficulty)).size(11.5).color(GOLD));
           } else {
-            hint(ui, "还没有最佳成绩。");
+            ui.hint("还没有最佳成绩。");
           }
           ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let response = ui.add_enabled(has_history, egui::Button::new("清除历史记录").small());
@@ -185,10 +186,10 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
           explain(&response, &TIP_HISTORY);
         } else {
           for record in panel.song.history.iter().rev().take(12) {
-            history_row(ui, record);
+            ui.history_row(record);
           }
           if panel.song.history.len() > 12 {
-            hint(ui, format!("仅显示最近 12 次，共 {} 次。", panel.song.history.len()));
+            ui.hint(format!("仅显示最近 12 次，共 {} 次。", panel.song.history.len()));
           }
         }
       });
@@ -276,29 +277,4 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
   if close || (!recent.open && ctx.input(|input| input.key_pressed(egui::Key::Escape))) {
     close_chart_info(&mut data, &mut panel);
   }
-}
-
-fn history_row(ui: &mut egui::Ui, record: &PlayRecord) {
-  let color = match record.grade() {
-  "SSS" | "S" => GOLD,
-  "A" => ACCENT,
-  "D" | "F" | "E" => DANGER,
-  _ => TEXT,
-  };
-  let row = ui.horizontal(|ui| {
-    ui.label(egui::RichText::new(record.when()).size(10.0).color(MUTED));
-    ui.label(egui::RichText::new(record.grade()).size(12.0).strong().color(color));
-    ui.label(egui::RichText::new(format!("{:07}", record.score)).size(12.0).color(TEXT));
-    ui.label(egui::RichText::new(format!("{:.2}%", record.accuracy * 100.0)).size(10.5).color(MUTED));
-    ui.label(egui::RichText::new(format!("P{} G{} N{} M{}", record.perfect, record.good, record.normal, record.miss)).size(10.0).color(MUTED));
-    if record.full_combo {
-      ui.label(egui::RichText::new("FC").size(10.0).strong().color(GOLD));
-    }
-    ui.label(egui::RichText::new(format!("×{:.2}", record.rate)).size(10.0).color(MUTED));
-    if let Some(chart) = &record.chart {
-      clipped_label(ui, chart, egui::RichText::new(chart).size(10.0).color(MUTED), 100.0);
-    }
-  });
-  let offset = record.average_offset_ms.map_or_else(|| "—".to_owned(), |value| format!("{value:+.0} ms"));
-  row.response.on_hover_text(format!("难度 {} · 最大连击 {} / {} · 平均偏移 {offset}", record.difficulty, record.max_combo, record.notes));
 }

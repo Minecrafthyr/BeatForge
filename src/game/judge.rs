@@ -43,7 +43,7 @@ pub fn resolve_notes(mut game: ResMut<Gameplay>) {
   if game.paused || game.resuming || game.finished || !game.started || game.preview {
     return;
   }
-  let mut actions = Vec::new();
+  let mut actions = vec![];
   let judge_time = judge_time(&game);
   let mut pass_credits = pass_sources(&game, judge_time);
   for index in 0..game.notes.len() {

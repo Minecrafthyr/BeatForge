@@ -210,7 +210,7 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
 pub fn waveform_peaks(samples: &[f32], channels: usize, buckets: usize) -> Vec<f32> {
   let frames = samples.len() / channels.max(1);
   if frames == 0 || buckets == 0 {
-    return Vec::new();
+    return vec![];
   }
   let buckets = buckets.min(frames);
   (0..buckets)

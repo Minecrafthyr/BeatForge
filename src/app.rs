@@ -253,7 +253,7 @@ impl AppData {
   pub fn is_loading(&self) -> bool { self.load.is_some() }
 
   pub fn poll(&mut self) {
-    let mut messages = Vec::new();
+    let mut messages = vec![];
     if let Some(job) = &self.load {
       let rx = job.rx.lock().expect("load receiver poisoned");
       loop {

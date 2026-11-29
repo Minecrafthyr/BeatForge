@@ -117,7 +117,7 @@ fn screen_info_follows_the_monitor_hosting_the_window() {
 
   let mut world = World::new();
   world.init_resource::<ScreenInfo>();
-  let monitor = world.spawn(Monitor { name: None, physical_width: 2560, physical_height: 1600, physical_position: IVec2::ZERO, refresh_rate_millihertz: None, scale_factor: 1.0, video_modes: Vec::new() }).id();
+  let monitor = world.spawn(Monitor { name: None, physical_width: 2560, physical_height: 1600, physical_position: IVec2::ZERO, refresh_rate_millihertz: None, scale_factor: 1.0, video_modes: vec![] }).id();
   world.spawn((Window::default(), PrimaryWindow, OnMonitor(monitor)));
   world.run_system_once(update_screen_info).unwrap();
   assert_eq!(world.resource::<ScreenInfo>().max_edge, 2560);

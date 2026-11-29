@@ -122,9 +122,9 @@ impl VideoResolution {
 #[serde(default)]
 pub struct LaneColorSet {
   /// Per-lane overrides; `None` falls back to the generated palette.
-  pub overrides: Vec<Option<[f32; 3]>>,
+  pub overrides: Vec<Option<[f32; 3]>> = vec![],
   /// When set, every lane uses this single color.
-  pub solid: Option<[f32; 3]>,
+  pub solid: Option<[f32; 3]> = None,
 }
 
 /// Accepts both the current object form and the legacy per-lane array.
@@ -143,6 +143,9 @@ where D: Deserializer<'de> {
 }
 
 impl LaneColorSet {
+  /// A set that defers every lane to the generated palette / base color.
+  pub const AUTO: Self = Self { overrides: vec![], solid: None };
+
   /// Resolves the set against `fallback`, which is the generated lane palette
   /// for lane categories and the lane's note color for note-type overrides.
   pub fn resolve(&self, lane: usize, fallback: [f32; 3]) -> [f32; 3] { self.solid.or_else(|| self.overrides.get(lane).copied().flatten()).unwrap_or(fallback) }
@@ -177,89 +180,58 @@ impl LaneColorSet {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
-  pub tint: [f32; 3],
-  pub panel_alpha: f32,
-  pub lane_alpha: f32,
+  pub tint: [f32; 3] = [0.72, 0.84, 1.0],
+  pub panel_alpha: f32 = 0.5,
+  pub lane_alpha: f32 = 0.16,
   /// Tinted overlay drawn above the background image / video. 100% is opaque.
-  pub backdrop_alpha: f32,
+  pub backdrop_alpha: f32 = 0.0,
   /// Contrast treatment applied to egui screens and the gameplay HUD.
-  pub text_contrast: TextContrast,
+  pub text_contrast: TextContrast = TextContrast::Shadow,
   /// Opacity of the text background plate in [`TextContrast::Background`] mode.
-  pub text_background_alpha: f32,
-  pub effect_style: HitEffect,
-  pub fade_game_info: bool,
-  pub show_key_labels: bool,
-  pub show_top_info: bool,
-  pub show_hit_names: bool,
-  pub show_fps: bool,
-  pub fps_limit: FpsLimit,
+  pub text_background_alpha: f32 = 0.38,
+  pub effect_style: HitEffect = HitEffect::Glow,
+  pub fade_game_info: bool = true,
+  pub show_key_labels: bool = true,
+  pub show_top_info: bool = true,
+  pub show_hit_names: bool = true,
+  pub show_fps: bool = false,
+  pub fps_limit: FpsLimit = FpsLimit::Vsync,
   /// Background image / GIF / video path. Defaults to the bundled image; an
   /// empty string means no background (fully transparent).
   pub background_path: String,
   /// Fill the window (cover) or show the whole frame with black bars (contain).
-  pub background_fit: BackgroundFit,
+  pub background_fit: BackgroundFit = BackgroundFit::Cover,
   /// Longest decoded edge for background images, GIFs and videos.
-  pub video_resolution: VideoResolution,
-  pub lane_style: LaneStyle,
+  pub video_resolution: VideoResolution = VideoResolution::Screen,
+  pub lane_style: LaneStyle = LaneStyle::Bar,
   /// Per-lane background colors. Accepts the old `Vec<Option<[f32; 3]>>` form.
   #[serde(default, deserialize_with = "deserialize_lane_colors")]
-  pub lane_colors: LaneColorSet,
+  pub lane_colors: LaneColorSet = LaneColorSet::AUTO,
   /// Per-lane note colors used by every note kind that still follows the lane.
-  pub note_colors: LaneColorSet,
-  pub key_colors: LaneColorSet,
+  pub note_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub key_colors: LaneColorSet = LaneColorSet::AUTO,
   /// Note colors per kind. Each set may follow the lane note color, use one
   /// solid color, or override individual lanes.
-  pub note_pass_colors: LaneColorSet,
-  pub note_hit_colors: LaneColorSet,
-  pub note_hold_colors: LaneColorSet,
+  pub note_pass_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_hit_colors: LaneColorSet = LaneColorSet::AUTO,
+  pub note_hold_colors: LaneColorSet = LaneColorSet::AUTO,
   /// Per-lane key overrides by display name; missing entries use the default layout.
-  pub lane_keys: Vec<String>,
+  pub lane_keys: Vec<String> = vec![],
   /// Legacy switch from before `background_path` became the only background
   /// control. Read during migration, never written again.
   #[serde(default, rename = "background_image", skip_serializing)]
-  pub legacy_background_image: Option<bool>,
+  pub legacy_background_image: Option<bool> = None,
   /// Version-2 solid note-kind colors, migrated into the per-kind color sets.
   #[serde(default, rename = "note_pass_color", skip_serializing)]
-  pub legacy_note_pass_color: Option<[f32; 3]>,
+  pub legacy_note_pass_color: Option<[f32; 3]> = None,
   #[serde(default, rename = "note_hit_color", skip_serializing)]
-  pub legacy_note_hit_color: Option<[f32; 3]>,
+  pub legacy_note_hit_color: Option<[f32; 3]> = None,
   #[serde(default, rename = "note_hold_color", skip_serializing)]
-  pub legacy_note_hold_color: Option<[f32; 3]>,
+  pub legacy_note_hold_color: Option<[f32; 3]> = None,
 }
 
 impl Default for Appearance {
-  fn default() -> Self {
-    Self {
-      tint: [0.72, 0.84, 1.0],
-      panel_alpha: 0.5,
-      lane_alpha: 0.16,
-      backdrop_alpha: 0.0,
-      text_contrast: TextContrast::Shadow,
-      text_background_alpha: 0.38,
-      effect_style: HitEffect::Glow,
-      fade_game_info: true,
-      show_key_labels: true,
-      show_top_info: true,
-      show_hit_names: true,
-      show_fps: false,
-      fps_limit: FpsLimit::Vsync,
-      background_path: crate::background::DEFAULT_BACKGROUND_PATH.to_owned(),
-      background_fit: BackgroundFit::Cover,
-      video_resolution: VideoResolution::Screen,
-      lane_style: LaneStyle::Bar,
-      lane_colors: LaneColorSet::default(),
-      note_colors: LaneColorSet::default(),
-      key_colors: LaneColorSet::default(),
-      note_pass_colors: LaneColorSet::default(),
-      note_hit_colors: LaneColorSet::default(),
-      note_hold_colors: LaneColorSet::default(),
-      lane_keys: Vec::new(),
-      legacy_background_image: None,
-      legacy_note_pass_color: None,
-      legacy_note_hit_color: None,
-      legacy_note_hold_color: None,
-    }
-  }
+  fn default() -> Self { Self { background_path: crate::background::DEFAULT_BACKGROUND_PATH.to_owned(), .. } }
 }
 
 impl Appearance {
