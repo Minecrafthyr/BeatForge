@@ -128,9 +128,9 @@ pub fn hardware_decoding() -> bool { vaapi_device().is_some() }
 pub fn preload_first_frame(path: &Path, source: VideoSize) -> Option<VideoFrame> {
   let size = source.decode(Some(PREWARM_EDGE));
   if vaapi_device().is_some()
-    && let Some(frame) = first_frame(path, size, true)
+    && let frame @ Some(_) = first_frame(path, size, true)
   {
-    return Some(frame);
+    return frame;
   }
   first_frame(path, size, false)
 }
@@ -185,9 +185,7 @@ impl FramePipe {
       command.args(["-flags", "low_delay"]);
     }
     match kind {
-    SourceKind::Loop => {
-      command.args(["-stream_loop", "-1"]);
-    }
+    SourceKind::Loop => _ = command.args(["-stream_loop", "-1"]),
     SourceKind::Video | SourceKind::Still => {}
     }
     if start > 0.0 && matches!(kind, SourceKind::Video | SourceKind::Loop) {

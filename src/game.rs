@@ -19,7 +19,7 @@ use scene::{spawn_arena, spawn_hud, spawn_notes};
 use crate::app::{AppData, Appearance, BackgroundState, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions};
 use crate::audio::AudioEngine;
 use crate::chart::{Note, NoteKind};
-use crate::config::{NoteSoundMap, RestartThreshold, SoundStyle, Windows};
+use crate::config::{NoteSoundMap, NoteVolumes, RestartThreshold, SoundStyle, Windows};
 use crate::input::KeyMode;
 use crate::textures::{Textures, UiFont};
 use crate::video::VideoState;
@@ -157,10 +157,11 @@ struct Popup {
   text: &'static str,
   color: Color,
   timer: f32,
-  /// True for hit results, which the "显示命中名称" option can hide.
   judgement: bool,
 }
-
+impl Popup {
+  pub fn judgement(judgement: Judgement) -> Self { Self { text: judgement.label(), color: judgement.color(), timer: 1.0, judgement: true } }
+}
 #[derive(Clone, Debug)]
 pub struct Lane {
   x: f32,
@@ -195,7 +196,6 @@ pub struct Gameplay {
   pub finished: bool,
   pub audio_ok: bool,
   pub autoplay: bool,
-  pub hit_sound: bool,
   pub sound_style: SoundStyle,
   /// Per-note-kind sound overrides layered over `sound_style`.
   pub note_sounds: NoteSoundMap,
@@ -204,7 +204,8 @@ pub struct Gameplay {
   /// Set when a bad judgement requests a fresh run; consumed by
   /// [`restart_failed_run`].
   pub restart_pending: bool,
-  pub hit_volume: f32,
+  /// Effective feedback volume per note kind, refreshed by [`sync_appearance`].
+  pub hit_volumes: NoteVolumes,
   /// Main-song volume currently applied to the audio player.
   pub output_volume: f32,
   pub title: String,
@@ -253,7 +254,7 @@ impl Gameplay {
     if lane >= self.lanes.len() {
       return;
     }
-    self.popup = Some(Popup { text: Judgement::Perfect.label(), color: Judgement::Perfect.color(), timer: 1.0, judgement: true });
+    self.popup = Some(Popup::judgement(Judgement::Perfect));
     self.effects.push((lane, Judgement::Perfect.color()));
     self.hit_sounds_pending.push(NoteKind::Hit);
   }
@@ -426,9 +427,12 @@ pub struct HudFps;
 pub struct HudShadow(Entity);
 
 pub fn setup_game(
-  mut commands: Commands, data: Res<AppData>, preview: Res<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut font: ResMut<UiFont>, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>,
-  mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>,
+  mut commands: Commands, data: Res<AppData>, mut preview: ResMut<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut font: ResMut<UiFont>, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>,
+  mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>,
 ) {
+  // A paused preview rebuilds the run without unpausing it (reset or analysis edits); consume the flag even on a menu bail-out.
+  let start_paused = preview.restart_paused || (preview.open && preview.from_pause);
+  preview.restart_paused = false;
   let (Some(media), Some(chart)) = (data.media.as_ref(), data.chart.as_ref()) else {
     next.set(Screen::Menu);
     return;
@@ -452,7 +456,7 @@ pub fn setup_game(
     rate: params.playback_rate(),
     hit_offset: params.hit_offset(),
     windows: params.windows(),
-    paused: false,
+    paused: start_paused,
     started: false,
     clock_live: false,
     clock_lead: 0.0,
@@ -460,12 +464,11 @@ pub fn setup_game(
     audio_ok: false,
     preview: preview.open && !preview.from_pause,
     autoplay: params.autoplay || (preview.open && !preview.from_pause),
-    hit_sound: params.hit_sound,
     sound_style: params.sound_style,
     note_sounds: params.note_sounds.clone(),
     restart_threshold: params.restart_threshold,
     restart_pending: false,
-    hit_volume: (params.playback_volume() * 0.45).clamp(0.0, 1.0),
+    hit_volumes: params.hit_volumes(),
     output_volume,
     title: song_name,
     difficulty: params.difficulty,
@@ -495,6 +498,7 @@ pub fn setup_game(
     let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
     video.start(&mut commands, &mut images, &media.info.path, media.info.width, media.info.height, max_edge, media.first_frame.as_ref());
   }
+  audio.load_feedback_style(params.sound_style);
   audio.prepare_rate(media.stereo.clone(), params.playback_rate());
 }
 
@@ -723,12 +727,11 @@ impl Gameplay {
       finished,
       audio_ok: false,
       autoplay: false,
-      hit_sound: false,
       sound_style: SoundStyle::default(),
       note_sounds: NoteSoundMap::default(),
       restart_threshold: RestartThreshold::Off,
       restart_pending: false,
-      hit_volume: 0.0,
+      hit_volumes: NoteVolumes::SILENT,
       output_volume: 0.0,
       title: String::new(),
       difficulty: 5,

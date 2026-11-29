@@ -2,7 +2,7 @@
 //!
 //! The analysis is intentionally self contained: ffmpeg only hands us raw
 //! interleaved samples, every feature used by the chart generator is derived
-//! here. All feature matrices are flat (`frame * N_BANDS + band`) to keep the
+//! here. All feature matrices are flat (`frame * BANDS + band`) to keep the
 //! per-channel allocation count low.
 
 use std::ops::Range;
@@ -12,7 +12,7 @@ use rustfft::num_complex::Complex;
 
 pub const FFT_SIZE: usize = 2048;
 pub const HOP: usize = 512;
-pub const N_BANDS: usize = 48;
+pub const BANDS: usize = 48;
 pub const MIN_HZ: f32 = 30.0;
 pub const MAX_HZ: f32 = 16_000.0;
 
@@ -37,10 +37,10 @@ pub struct ChannelBands {
 
 impl ChannelBands {
   #[inline]
-  pub fn energy_at(&self, frame: usize, band: usize) -> f32 { self.energy[frame * N_BANDS + band] }
+  pub fn energy_at(&self, frame: usize, band: usize) -> f32 { self.energy[frame * BANDS + band] }
 
   #[inline]
-  pub fn flux_at(&self, frame: usize, band: usize) -> f32 { self.flux[frame * N_BANDS + band] }
+  pub fn flux_at(&self, frame: usize, band: usize) -> f32 { self.flux[frame * BANDS + band] }
 }
 
 #[derive(Clone, Debug)]
@@ -62,8 +62,8 @@ pub struct Analysis {
 pub fn fine_bands(sample_rate: u32) -> Vec<BandInfo> {
   let nyquist = sample_rate as f32 * 0.5;
   let high = MAX_HZ.min(nyquist * 0.95);
-  let ratio = (high / MIN_HZ).powf(1.0 / N_BANDS as f32);
-  (0..N_BANDS)
+  let ratio = (high / MIN_HZ).powf(1.0 / BANDS as f32);
+  (0..BANDS)
     .map(|i| {
       let low_hz = MIN_HZ * ratio.powi(i as i32);
       let high_hz = MIN_HZ * ratio.powi(i as i32 + 1);
@@ -115,7 +115,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   let mut planner = FftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
   let mut buffer = [Complex::default(); FFT_SIZE];
-  let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands { energy: vec![0.0; frames * N_BANDS], flux: vec![0.0; frames * N_BANDS], centroid_hz: vec![0.0; frames], rms: vec![0.0; frames] }).collect();
+  let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands { energy: vec![0.0; frames * BANDS], flux: vec![0.0; frames * BANDS], centroid_hz: vec![0.0; frames], rms: vec![0.0; frames] }).collect();
 
   for frame in 0..frames {
     let start = frame * HOP;
@@ -135,7 +135,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
         let power: f32 = buffer[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
         let amplitude = (power / (hi - lo) as f32).sqrt() / (FFT_SIZE as f32 * 0.5);
         let energy = amplitude.mul_add(8.0, 1.0).ln();
-        out.energy[frame * N_BANDS + band] = energy;
+        out.energy[frame * BANDS + band] = energy;
         weighted += amplitude * bands[band].center_hz;
         weight += amplitude;
       }
@@ -151,7 +151,6 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
     normalize(out, frames);
   }
   progress(1.0);
-  let waveform = waveform_peaks(samples, channels, 1024);
   Analysis {
     sample_rate,
     source_channels: channels,
@@ -161,7 +160,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
     duration: total_frames as f32 / sample_rate as f32,
     bands,
     channels: spectra,
-    waveform,
+    waveform: waveform_peaks(samples, channels, 1024),
   }
 }
 
@@ -179,33 +178,32 @@ fn band_bins(bands: &[BandInfo], sample_rate: u32) -> Vec<(usize, usize)> {
 }
 
 fn normalize(out: &mut ChannelBands, frames: usize) {
-  for b in 0..N_BANDS {
-    let reference = percentile((0..frames).map(|f| out.energy[f * N_BANDS + b]), 0.98);
+  let ChannelBands { energy, flux, .. } = out;
+  let n = frames * BANDS;
+  let energy = &mut energy[..n];
+  for b in 0..BANDS {
+    let reference = percentile(energy.as_chunks_mut::<BANDS>().0.iter().map(|f| f[b]), 0.98);
     if reference > 1e-4 {
-      for f in 0..frames {
-        out.energy[f * N_BANDS + b] = (out.energy[f * N_BANDS + b] / reference).clamp(0.0, 1.0);
+      for frame in energy.as_chunks_mut::<BANDS>().0 {
+        frame[b] = (frame[b] / reference).clamp(0.0, 1.0);
       }
     }
   }
-
-  // Fill the already allocated flux matrix in place instead of building a
-  // second full-size buffer and replacing the first.
-  for f in 1..frames {
-    for b in 0..N_BANDS {
-      let delta = out.energy[f * N_BANDS + b] - out.energy[(f - 1) * N_BANDS + b];
-      out.flux[f * N_BANDS + b] = delta.max(0.0);
+  let flux = &mut flux[..n];
+  if frames > 1 {
+    for ((dst, &curr), &prev) in std::iter::zip(std::iter::zip(&mut flux[BANDS..], &energy[BANDS..]), &energy[..n - BANDS]) {
+      *dst = (curr - prev).max(0.0);
     }
   }
-  let reference = percentile(out.flux.iter().copied(), 0.99);
+  let reference = percentile(flux.iter().copied(), 0.99);
   if reference > 1e-5 {
-    for value in &mut out.flux {
-      *value = (*value / reference).clamp(0.0, 1.0);
+    for v in flux.iter_mut() {
+      *v = (*v / reference).clamp(0.0, 1.0);
     }
   } else {
-    out.flux.fill(0.0);
+    flux.fill(0.0);
   }
 }
-
 /// Peak absolute sample per bucket, used as a lightweight waveform thumbnail.
 pub fn waveform_peaks(samples: &[f32], channels: usize, buckets: usize) -> Vec<f32> {
   let frames = samples.len() / channels.max(1);
@@ -231,9 +229,9 @@ mod tests {
   #[test]
   fn bands_cover_audio_range() {
     let bands = fine_bands(48_000);
-    assert_eq!(bands.len(), N_BANDS);
+    assert_eq!(bands.len(), BANDS);
     assert!(bands[0].low_hz >= MIN_HZ - 0.01);
-    assert!(bands[N_BANDS - 1].high_hz <= MAX_HZ + 0.01);
+    assert!(bands[BANDS - 1].high_hz <= MAX_HZ + 0.01);
     let range = band_range(&bands, 100.0..1000.0);
     assert!(!range.is_empty());
     assert!(bands[range.start].high_hz > 100.0);
@@ -245,7 +243,7 @@ mod tests {
     let samples = tone(0.5, 48_000, 440.0);
     let analysis = analyze(&samples, 1, 48_000);
     assert!(analysis.frames > 40);
-    let dominant = (0..N_BANDS).max_by(|&a, &b| analysis.channels[0].energy_at(10, a).total_cmp(&analysis.channels[0].energy_at(10, b))).unwrap();
+    let dominant = (0..BANDS).max_by(|&a, &b| analysis.channels[0].energy_at(10, a).total_cmp(&analysis.channels[0].energy_at(10, b))).unwrap();
     let center = analysis.bands[dominant].center_hz;
     assert!((center - 440.0).abs() < 60.0, "dominant band {center} Hz");
     assert!(analysis.channels[0].centroid_hz[10] > 200.0);

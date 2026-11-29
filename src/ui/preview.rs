@@ -15,10 +15,10 @@ use crate::game::Gameplay;
 use crate::tuning::Field;
 use crate::{background, input};
 
-pub(super) const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；命中音效开启时同时发声，也会显示命中名称。", "—");
+pub(super) const TIP_HIT_TEST: Tip = Tip::new("打击效果", "点击测试按钮或按下列键，会在真实判定线上播放当前命中特效；打击音效音量不为 0 时同时发声，也会显示命中名称。", "—");
 
 /// Feedback requests collected while the settings tab is drawn. They are played
-/// after the UI so the immutable audio engine can be borrowed for the whole frame.
+/// after the UI so the audio engine is borrowed once for the whole frame.
 #[derive(Default)]
 pub(super) struct SoundPreview {
   /// Play the global style as a hit.
@@ -87,12 +87,13 @@ fn close_preview(data: &mut AppData, panel: &mut PreviewPanel) {
 }
 
 pub fn preview_ui(
-  mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, screen_info: Res<ScreenInfo>, audio: NonSend<AudioEngine>,
-  mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>,
+  mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut panel: ResMut<PreviewPanel>, keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Screen>>, screen_info: Res<ScreenInfo>,
+  mut audio: NonSendMut<AudioEngine>, mut game: Option<ResMut<Gameplay>>, custom: Option<NonSend<background::CustomBackground>>,
 ) {
   if !panel.open {
     return;
   }
+  audio.load_feedback_style(data.params.sound_style);
   let Ok(ctx) = contexts.ctx_mut() else { return };
   reset_zoom(ctx);
   apply_contrast_style(ctx, &data.appearance);
@@ -177,16 +178,15 @@ pub fn preview_ui(
               if ui.button("隐藏").clicked() {
                 panel.compact = true;
               }
-              let reset = ui.add_enabled(!panel.from_pause, egui::Button::new("重置进度"));
-              let reset =
-                if panel.from_pause { reset.on_disabled_hover_text("暂停中打开预览时不重置进度；返回后可继续游玩") } else { reset.on_hover_text("回到曲目开头重新自动演示；清空本次预览进度与命中特效") };
+              let reset = ui.add(egui::Button::new(if panel.from_pause { "重新开始" } else { "重置进度" }));
+              let reset = if panel.from_pause { reset.on_hover_text("重新生成已修改的谱面，并从头开始游玩") } else { reset.on_hover_text("回到曲目开头重新自动演示；清空本次预览进度与命中特效") };
               if reset.clicked() {
                 restart_progress = true;
               }
             });
           });
           if panel.from_pause {
-            ui.hint("暂停 · 实际游戏画面 · Esc 返回");
+            ui.hint("暂停 · 分析改动会在返回时重新生成谱面并从头开始本局 · Esc 返回");
           } else {
             ui.hint("预览 · 自动演示曲目 · Esc 返回");
           }
@@ -199,26 +199,35 @@ pub fn preview_ui(
           });
           ui.separator();
           egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(AlwaysVisible).show(ui, |ui| match panel.section {
-          PreviewSection::Analysis => ui.analysis_tab(&mut data, panel.from_pause),
+          PreviewSection::Analysis =>
+            if ui.analysis_tab(&mut data) {
+              panel.chart_changed = true;
+            },
           PreviewSection::Interface => ui.interface_tab(&mut data),
           PreviewSection::Background => ui.background_tab(&mut data, &picker, background_message, screen_info.max_edge),
           PreviewSection::Lanes => ui.lanes_tab(&mut data, &mut panel),
           PreviewSection::Display => ui.display_tab(&mut data),
-          PreviewSection::Feedback => ui.feedback_tab(&mut data, &mut tests, &mut sounds, &mut sound_paths, audio.as_ref()),
+          PreviewSection::Feedback => ui.feedback_tab(&mut data, &mut tests, &mut sounds, &mut sound_paths, &mut audio),
           });
         });
     });
   }
 
-  if restart_progress && !panel.from_pause {
-    // Re-enter the gameplay state so the whole preview run (clock, notes,
-    // audio and video) is rebuilt from the chart's first note. Analysis edits
-    // only mark the chart dirty, so regenerate it first or the restarted run
-    // would keep playing the old chart. The panel stays open and keeps its
-    // selected section.
+  if restart_progress {
+    // Rebuild the whole run from the chart's first note; the menu preview keeps this page open, while the paused page closes and starts the new run.
     data.ensure_chart();
     panel.listening = None;
     panel.auto_test = false;
+    panel.chart_changed = false;
+    if panel.from_pause {
+      panel.open = false;
+      panel.restart_paused = false;
+      if let Some(game) = game.as_deref_mut() {
+        game.preview = false;
+        game.clear_effects();
+        game.paused = true;
+      }
+    }
     next.set(Screen::Game);
     return;
   }
@@ -226,19 +235,27 @@ pub fn preview_ui(
   let escape = !escape_consumed && panel.listening.is_none() && !typing && ctx.input(|input| input.key_pressed(egui::Key::Escape));
   if close || escape {
     let from_pause = panel.from_pause;
+    let chart_changed = panel.chart_changed;
     close_preview(&mut data, &mut panel);
     if let Some(game) = game.as_deref_mut() {
       game.preview = false;
       game.clear_effects();
       game.paused = from_pause;
     }
-    if !from_pause {
+    if from_pause && chart_changed {
+      // The paused run still holds the old chart; rebuild it from the first note but keep it paused.
+      data.ensure_chart();
+      panel.chart_changed = false;
+      panel.restart_paused = true;
+      next.set(Screen::Game);
+    } else if !from_pause {
       next.set(Screen::Menu);
     }
     return;
   }
 
-  let hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
+  audio.load_feedback_style(data.params.sound_style);
+  let hit_volume = data.params.hit_volume(NoteKind::Hit);
   if sounds.style {
     audio.play_choice(hit_volume, NoteKind::Hit, &SoundChoice::Style(data.params.sound_style), data.params.sound_style);
   }

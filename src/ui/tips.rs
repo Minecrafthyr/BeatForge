@@ -22,16 +22,17 @@ pub(super) const TIP_MEDIA: Tip = Tip::new("媒体", "拖入音频或视频文�
 pub(super) const TIP_RECENT: Tip = Tip::new("切换谱面", "列出最近打开过的曲目及其谱面记录，可切换回之前的曲目。每行可打开、查看详情或删除谱面资料；文件路径在谱面信息页修改。文件不存在时会报错且不改变当前曲目，文件内容变化时会新增一条记录。", "空");
 pub(super) const TIP_NOTES: Tip = Tip::new("音符类型", "经过 = 按住或刚按过即可，无需专门按下 · 打击 = 按下 · 长按 = 按住到尾。", "—");
 pub(super) const TIP_HIT_OFFSET: Tip = Tip::new("命中偏移", "只平移判定时刻，不移动音符；正值判定更晚，适合声音比画面慢。结算的平均偏移可用来校准这个值。", "0 ms");
-pub(super) const TIP_VOLUME: Tip = Tip::new("音量", "歌曲整体音量倍率；0 为静音，2.0 为两倍。修改会立即应用到当前歌曲，也决定命中音效音量。", "1.00");
+pub(super) const TIP_VOLUME: Tip = Tip::new("音量", "歌曲整体音量倍率；0 为静音，2.0 为两倍。修改会立即应用到当前歌曲，并与命中音效音量相乘。", "1.00");
 pub(super) const TIP_AUTO_VOLUME: Tip = Tip::new("音量均衡", "按整轨短时响度的中位数归一整体响度，并按峰值留出余量，避免不同曲目音量差异过大。修改会立即应用到当前歌曲。", "开");
 pub(super) const TIP_EFFECT: Tip = Tip::new("命中特效", "命中时在判定线播放的闪光样式。", "光晕");
-pub(super) const TIP_HIT_SOUND: Tip = Tip::new("命中音效", "命中或经过音符时播放短促反馈音；经过音符使用更轻的高频轻击。关闭后仍可在预览页单独试听。", "开");
+pub(super) const TIP_HIT_SOUND_VOLUME: Tip = Tip::new("打击音效总音量", "所有反馈音的总音量；0% 为关闭，100% 为默认，200% 为两倍。实际音量还会与歌曲音量和下方的“每类音量”相乘。", "100%");
 pub(super) const TIP_SOUND_STYLE: Tip = Tip::new("音效风格", "同时切换打击与经过音符的音色；每个风格都有一记完整的打击音和更短更轻的经过音。点击风格即可试听打击音。", "清脆");
 pub(super) const TIP_NOTE_SOUNDS: Tip = Tip::new(
   "音符音效",
   "按音符类型分别指定打击音：经过、打击、长按各自可以选择内置风格或一个音频文件。未指定的类型跟随“音效风格”。点击“试听”会播放该类型当前的音效；音效文件支持常见格式（WAV / FLAC / OGG / MP3 / M4A），最长保留 10 秒，会先混合为单声道再播放。",
   "全部跟随“音效风格”",
 );
+pub(super) const TIP_NOTE_VOLUMES: Tip = Tip::new("每类音量", "经过、打击、长按各自的音量倍率；在“打击音效音量”的基础上再缩放。某一类设为 0% 只会关闭该类，100% 为默认，200% 为两倍。", "100%");
 pub(super) const TIP_SOUND_PATH: Tip = Tip::new("音效文件", "该音符类型播放的音频文件路径；输入框失去焦点后立即生效。文件无法读取或解码时会显示原因，并改用“音效风格”对应的声音。", "留空 = 内置风格");
 pub(super) const TIP_SHOW_FPS: Tip = Tip::new("显示 FPS", "在游玩界面右下角显示实时帧率。", "关");
 pub(super) const TIP_DISABLE_VIDEO: Tip = Tip::new("禁用视频", "视频只作为背景；关闭后仍会从视频音轨生成谱面。下次开始游玩时生效。", "关");

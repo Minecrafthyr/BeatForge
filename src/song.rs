@@ -5,7 +5,6 @@
 //! is never written; an empty `charts` list means the song only has that
 //! implicit default.
 
-use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -27,7 +26,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 pub fn hash_bytes(bytes: &[u8]) -> u64 {
   let mut hash = FNV_OFFSET;
   for &byte in bytes {
-    hash ^= u64::from(byte);
+    hash ^= byte as u64;
     hash = hash.wrapping_mul(FNV_PRIME);
   }
   hash
@@ -225,17 +224,7 @@ impl ChartSetting {
   }
 
   /// Compact one-line summary used by the preset list.
-  pub fn summary(&self) -> String {
-    let mut out = String::new();
-    self.summary_into(&mut out);
-    out
-  }
-
-  /// Writes [`ChartSetting::summary`] into an existing buffer.
-  pub fn summary_into(&self, out: &mut String) {
-    out.clear();
-    _ = write!(out, "难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len());
-  }
+  pub fn summary(&self) -> String { format!("难度 {} · {} 声道 × {} 列 · {} 条频段", self.difficulty, self.merge_channels, self.lanes_per_channel, self.gain_bands.len()) }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

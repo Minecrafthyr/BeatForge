@@ -122,7 +122,8 @@ snapshot_fields! {
   Volume => params.volume,
   AutoVolume => params.auto_volume,
   DisableVideo => params.disable_video,
-  HitSound => params.hit_sound,
+  HitSoundVolume => params.hit_sound_volume,
+  NoteVolumes => params.note_volumes,
   SoundStyle => params.sound_style,
   NoteSounds => params.note_sounds,
   LoopSong => params.loop_song,
@@ -295,7 +296,8 @@ impl AppData {
 mod tests {
   use super::*;
   use crate::app::{LaneColorSet, StartOptions};
-  use crate::config::BandGain;
+  use crate::chart::NoteKind;
+  use crate::config::{BandGain, NoteVolumes};
   use crate::song::ChartSetting;
 
   fn fresh() -> AppData {
@@ -346,6 +348,18 @@ mod tests {
     assert_eq!(data.params.note_sounds.hit, Some(SoundChoice::Style(SoundStyle::Bell)));
     assert!(!data.params.note_sounds.is_auto());
     assert_eq!(data.origin(Field::SoundStyle), Origin::Default, "the global style keeps its own layer");
+  }
+
+  #[test]
+  fn per_kind_volumes_switch_layers_as_one_field() {
+    let mut data = fresh();
+    data.params.note_volumes.set(NoteKind::Pass, 0.0);
+    data.mark_manual(Field::NoteVolumes);
+    assert_eq!(data.origin(Field::NoteVolumes), Origin::Manual);
+    data.select_origin(Field::NoteVolumes, Origin::Default);
+    assert_eq!(data.params.note_volumes, NoteVolumes::UNITY);
+    data.select_origin(Field::NoteVolumes, Origin::Manual);
+    assert_eq!(data.params.note_volumes.pass, 0.0);
   }
 
   #[test]

@@ -21,7 +21,7 @@ pub enum PreviewSection {
   Background,
   Lanes,
   Display,
-  /// Hit effects, hit sounds and the per-lane test buttons.
+  /// Hit effects, hit sound volume and the per-lane test buttons.
   Feedback,
 }
 
@@ -62,6 +62,10 @@ pub struct PreviewPanel {
   pub compact: bool,
   /// Fire one test hit on the next frame; used by the screenshot CLI.
   pub auto_test: bool,
+  /// Set when chart-generation options were edited in the paused preview; closing then rebuilds the run.
+  pub chart_changed: bool,
+  /// Set when the next gameplay start must rebuild the run but stay paused; consumed by [`crate::game::setup_game`].
+  pub restart_paused: bool,
 }
 
 /// The "past charts" overlay, opened from the menu and the chart info page.

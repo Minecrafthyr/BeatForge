@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use bevy_egui::egui;
 
 use super::preview::{ColorKind, KINDS, SoundPathBuffers, SoundPreview, TIP_HIT_TEST, color_bytes, color_floats, kind_field, normalize_range, sound_choice_label};
@@ -17,17 +19,13 @@ pub(super) trait UiExt {
   fn contrast_text(&mut self, text: &str, size: f32, color: egui::Color32, appearance: &Appearance);
   fn section_heading(&mut self, text: impl Into<String>);
   fn hint(&mut self, text: impl Into<String>);
-  /// One-line label that elides anything past `max_width`, keeping very long
-  /// titles and paths from widening fixed-size panels. The full text is shown on
-  /// hover.
+  /// One-line label that elides anything past `max_width`, keeping very long titles and paths from widening fixed-size panels. The full text is shown on hover.
   fn clipped_label(&mut self, text: impl Into<egui::WidgetText>, rich: egui::RichText, max_width: f32) -> egui::Response;
   fn section_separator(&mut self);
-  /// Starts a settings section. A separator is drawn before every heading except
-  /// the very first one.
+  /// Starts a settings section. A separator is drawn before every heading except the very first one.
   fn section(&mut self, text: &str, first: &mut bool);
   fn label_tip(&mut self, text: &str, tip: &Tip) -> egui::Response;
-  /// Small chip showing where an option is inherited from. Clicking it lists the
-  /// four layers and applies the selected layer's value.
+  /// Small chip showing where an option is inherited from. Clicking it lists the four layers and applies the selected layer's value.
   fn source_chip(&mut self, data: &mut AppData, field: Field) -> bool;
   fn detailed_ui(&mut self, data: &mut AppData, fps: Option<&FpsCounter>, config_error: Option<&str>, from_pause: bool, first: &mut bool) -> DetailedResult;
   fn history_row(&mut self, record: &PlayRecord);
@@ -35,18 +33,17 @@ pub(super) trait UiExt {
   fn stat(&mut self, label: &str, value: &str);
   fn waveform(&mut self, data: &AppData);
   fn density(&mut self, chart: &Chart);
-  fn analysis_tab(&mut self, data: &mut AppData, from_pause: bool);
+  /// Draws the chart-generation options and returns whether a chart-affecting value changed this frame.
+  fn analysis_tab(&mut self, data: &mut AppData) -> bool;
   fn interface_tab(&mut self, data: &mut AppData);
   fn background_tab(&mut self, data: &mut AppData, picker: &FilePicker, message: Option<&str>, screen_edge: u32);
   fn lanes_tab(&mut self, data: &mut AppData, panel: &mut PreviewPanel);
   fn display_tab(&mut self, data: &mut AppData);
-  fn feedback_tab(&mut self, data: &mut AppData, tests: &mut Vec<usize>, sounds: &mut SoundPreview, paths: &mut SoundPathBuffers, audio: &AudioEngine);
-  /// Per-note-kind feedback sounds: each kind plays the global style, a built-in
-  /// style, or a custom audio file. Only the kinds that differ from the global
-  /// style are stored, so the whole map shares one settings layer.
-  fn note_sound_editor(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, audio: &AudioEngine);
+  fn feedback_tab(&mut self, data: &mut AppData, tests: &mut Vec<usize>, sounds: &mut SoundPreview, paths: &mut SoundPathBuffers, audio: &mut AudioEngine);
+  /// Per-note-kind feedback sounds: each kind plays the global style, a built-in style, or a custom audio file. Only the kinds that differ from the global style are stored, so the whole map shares one settings layer.
+  fn note_sound_editor(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, audio: &mut AudioEngine);
   /// The path field and audition button of one kind assigned to a custom file.
-  fn sound_path_row(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, kind: NoteKind, path: &str, audio: &AudioEngine);
+  fn sound_path_row(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, kind: NoteKind, path: &str, audio: &mut AudioEngine);
   fn lane_color_editor(&mut self, data: &mut AppData, kind: ColorKind);
   fn note_kind_color_editor(&mut self, data: &mut AppData, kind: NoteKind, label: &str);
   fn play_options_ui(&mut self, data: &mut AppData);
@@ -347,134 +344,136 @@ impl UiExt for egui::Ui {
     }
   }
 
-  fn analysis_tab(&mut self, data: &mut AppData, from_pause: bool) {
+  fn analysis_tab(&mut self, data: &mut AppData) -> bool {
     let ui = self;
+    let mut chart_changed = false;
     ui.section_heading("分析");
-    if from_pause {
-      ui.hint("暂停时无法调整分析选项。");
-    }
-    ui.add_enabled_ui(!from_pause, |ui| {
-      ui.horizontal(|ui| {
-        ui.source_chip(data, Field::MergeChannels);
-        ui.label_tip("声道合并", &TIP_CHANNELS);
-        let max = data.max_source_channels();
-        let response = ui.add(egui::DragValue::new(&mut data.params.merge_channels).range(1..=max).speed(0.1));
-        explain(&response, &TIP_CHANNELS);
-        if response.changed() {
-          data.mark_manual(Field::MergeChannels);
-        }
-      });
-      ui.horizontal(|ui| {
-        ui.source_chip(data, Field::LanesPerChannel);
-        ui.label_tip("每声道列数", &TIP_LANES);
-        let response = ui.add(egui::DragValue::new(&mut data.params.lanes_per_channel).range(1..=4).speed(0.1));
-        explain(&response, &TIP_LANES);
-        if response.changed() {
-          data.mark_manual(Field::LanesPerChannel);
-        }
-      });
-      ui.hint(format!("实际 {} 列，每声道 {} 列（总上限 8）", data.params.total_lanes(), data.params.effective_lanes_per_channel()));
-      ui.add_space(4.0);
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::MergeChannels);
+      ui.label_tip("声道合并", &TIP_CHANNELS);
+      let max = data.max_source_channels();
+      let response = ui.add(egui::DragValue::new(&mut data.params.merge_channels).range(1..=max).speed(0.1));
+      explain(&response, &TIP_CHANNELS);
+      if response.changed() {
+        data.mark_manual(Field::MergeChannels);
+        chart_changed = true;
+      }
+    });
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::LanesPerChannel);
+      ui.label_tip("每声道列数", &TIP_LANES);
+      let response = ui.add(egui::DragValue::new(&mut data.params.lanes_per_channel).range(1..=4).speed(0.1));
+      explain(&response, &TIP_LANES);
+      if response.changed() {
+        data.mark_manual(Field::LanesPerChannel);
+        chart_changed = true;
+      }
+    });
+    ui.hint(format!("实际 {} 列，每声道 {} 列（总上限 8）", data.params.total_lanes(), data.params.effective_lanes_per_channel()));
+    ui.add_space(4.0);
 
-      let mut gain_changed = false;
-      ui.horizontal(|ui| {
-        ui.source_chip(data, Field::GainBands);
-        ui.label_tip("倍率频段", &TIP_GAIN_BANDS);
-        let response = ui.button("恢复默认频段");
-        explain(&response, &TIP_GAIN_BANDS);
-        if response.clicked() {
-          data.params.gain_bands.clone_from(&data.layers.default_chart.params.gain_bands);
-          data.params.gate_bands.clone_from(&data.layers.default_chart.params.gate_bands);
-          data.origins.insert(Field::GainBands, Origin::DefaultChart);
-          data.origins.insert(Field::GateBands, Origin::DefaultChart);
-          data.dirty = true;
-        }
-      });
-      let mut remove_gain = None;
-      for (index, band) in data.params.gain_bands.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-          ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
-          let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
-          explain(&response, &TIP_GAIN_BANDS);
-          gain_changed |= response.changed();
-          ui.label("–");
-          let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
-          explain(&response, &TIP_GAIN_BANDS);
-          gain_changed |= response.changed();
-          ui.label("Hz  ×");
-          let response = ui.add(egui::DragValue::new(&mut band.gain).range(0.0..=2.0).speed(0.01).fixed_decimals(2));
-          explain(&response, &TIP_GAIN_BANDS);
-          gain_changed |= response.changed();
-          if ui.small_button("×").clicked() {
-            remove_gain = Some(index);
-          }
-        });
-        let before = band.range.clone();
-        normalize_range(&mut band.range);
-        if before != band.range {
-          gain_changed = true;
-        }
-      }
-      if let Some(index) = remove_gain {
-        data.params.gain_bands.remove(index);
-        gain_changed = true;
-      }
-      let response = ui.small_button("+ 倍率频段");
+    let mut gain_changed = false;
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::GainBands);
+      ui.label_tip("倍率频段", &TIP_GAIN_BANDS);
+      let response = ui.button("恢复默认频段");
       explain(&response, &TIP_GAIN_BANDS);
       if response.clicked() {
-        data.params.gain_bands.push(BandGain::new(4000.0, 8000.0, 0.8));
+        data.params.gain_bands.clone_from(&data.layers.default_chart.params.gain_bands);
+        data.params.gate_bands.clone_from(&data.layers.default_chart.params.gate_bands);
+        data.origins.insert(Field::GainBands, Origin::DefaultChart);
+        data.origins.insert(Field::GateBands, Origin::DefaultChart);
+        data.dirty = true;
+        chart_changed = true;
+      }
+    });
+    let mut remove_gain = None;
+    for (index, band) in data.params.gain_bands.iter_mut().enumerate() {
+      ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
+        let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        ui.label("–");
+        let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        ui.label("Hz  ×");
+        let response = ui.add(egui::DragValue::new(&mut band.gain).range(0.0..=2.0).speed(0.01).fixed_decimals(2));
+        explain(&response, &TIP_GAIN_BANDS);
+        gain_changed |= response.changed();
+        if ui.small_button("×").clicked() {
+          remove_gain = Some(index);
+        }
+      });
+      let before = band.range.clone();
+      normalize_range(&mut band.range);
+      if before != band.range {
         gain_changed = true;
       }
-      if gain_changed {
-        data.mark_manual(Field::GainBands);
-      }
-      ui.add_space(6.0);
+    }
+    if let Some(index) = remove_gain {
+      data.params.gain_bands.remove(index);
+      gain_changed = true;
+    }
+    let response = ui.small_button("+ 倍率频段");
+    explain(&response, &TIP_GAIN_BANDS);
+    if response.clicked() {
+      data.params.gain_bands.push(BandGain::new(4000.0, 8000.0, 0.8));
+      gain_changed = true;
+    }
+    if gain_changed {
+      data.mark_manual(Field::GainBands);
+      chart_changed = true;
+    }
+    ui.add_space(6.0);
 
-      let mut gate_changed = false;
-      ui.horizontal(|ui| {
-        ui.source_chip(data, Field::GateBands);
-        ui.label_tip("阈值频段", &TIP_GATE_BANDS);
-      });
-      let mut remove_gate = None;
-      for (index, band) in data.params.gate_bands.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-          ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
-          let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
-          explain(&response, &TIP_GATE_BANDS);
-          gate_changed |= response.changed();
-          ui.label("–");
-          let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
-          explain(&response, &TIP_GATE_BANDS);
-          gate_changed |= response.changed();
-          ui.label("Hz  ≥");
-          let response = ui.add(egui::DragValue::new(&mut band.threshold).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
-          explain(&response, &TIP_GATE_BANDS);
-          gate_changed |= response.changed();
-          if ui.small_button("×").clicked() {
-            remove_gate = Some(index);
-          }
-        });
-        let before = band.range.clone();
-        normalize_range(&mut band.range);
-        if before != band.range {
-          gate_changed = true;
-        }
-      }
-      if let Some(index) = remove_gate {
-        data.params.gate_bands.remove(index);
-        gate_changed = true;
-      }
-      let response = ui.small_button("+ 阈值频段");
-      explain(&response, &TIP_GATE_BANDS);
-      if response.clicked() {
-        data.params.gate_bands.push(BandGate::new(4000.0, 8000.0, 0.5));
-        gate_changed = true;
-      }
-      if gate_changed {
-        data.mark_manual(Field::GateBands);
-      }
-      ui.hint("分析选项会改变谱面生成；重置进度或离开本页后自动重新生成谱面。");
+    let mut gate_changed = false;
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::GateBands);
+      ui.label_tip("阈值频段", &TIP_GATE_BANDS);
     });
+    let mut remove_gate = None;
+    for (index, band) in data.params.gate_bands.iter_mut().enumerate() {
+      ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(format!("{index}")).size(10.0).color(MUTED));
+        let response = ui.add(egui::DragValue::new(&mut band.range.start).range(20.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        ui.label("–");
+        let response = ui.add(egui::DragValue::new(&mut band.range.end).range(21.0..=22000.0).speed(5.0).fixed_decimals(0));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        ui.label("Hz  ≥");
+        let response = ui.add(egui::DragValue::new(&mut band.threshold).range(0.0..=1.0).speed(0.01).fixed_decimals(2));
+        explain(&response, &TIP_GATE_BANDS);
+        gate_changed |= response.changed();
+        if ui.small_button("×").clicked() {
+          remove_gate = Some(index);
+        }
+      });
+      let before = band.range.clone();
+      normalize_range(&mut band.range);
+      if before != band.range {
+        gate_changed = true;
+      }
+    }
+    if let Some(index) = remove_gate {
+      data.params.gate_bands.remove(index);
+      gate_changed = true;
+    }
+    let response = ui.small_button("+ 阈值频段");
+    explain(&response, &TIP_GATE_BANDS);
+    if response.clicked() {
+      data.params.gate_bands.push(BandGate::new(4000.0, 8000.0, 0.5));
+      gate_changed = true;
+    }
+    if gate_changed {
+      data.mark_manual(Field::GateBands);
+      chart_changed = true;
+    }
+    ui.hint("分析选项会改变谱面生成；重置进度或离开本页后自动重新生成谱面。");
+    chart_changed
   }
 
   fn interface_tab(&mut self, data: &mut AppData) {
@@ -678,7 +677,7 @@ impl UiExt for egui::Ui {
     ui.hint("以上选项也会在开始界面的“玩法”中出现，并随时保存。");
   }
 
-  fn feedback_tab(&mut self, data: &mut AppData, tests: &mut Vec<usize>, sounds: &mut SoundPreview, paths: &mut SoundPathBuffers, audio: &AudioEngine) {
+  fn feedback_tab(&mut self, data: &mut AppData, tests: &mut Vec<usize>, sounds: &mut SoundPreview, paths: &mut SoundPathBuffers, audio: &mut AudioEngine) {
     let ui = self;
     ui.section_heading("打击效果");
     ui.horizontal(|ui| {
@@ -692,16 +691,24 @@ impl UiExt for egui::Ui {
     ui.section_separator();
     ui.section_heading("特效与音效");
     ui.source_chip(data, Field::EffectStyle);
-    ui.label_tip("命中特效", &TIP_EFFECT);
-    for (style, label) in HitEffect::OPTIONS {
-      let response = ui.selectable_value(&mut data.appearance.effect_style, style, label);
-      explain(&response, &TIP_EFFECT);
-      manual_on_change(data, Field::EffectStyle, &response);
-    }
-    ui.source_chip(data, Field::HitSound);
-    let response = ui.checkbox(&mut data.params.hit_sound, "命中音效");
-    explain(&response, &TIP_HIT_SOUND);
-    manual_on_change(data, Field::HitSound, &response);
+    ui.horizontal_wrapped(|ui| {
+      ui.label_tip("命中特效", &TIP_EFFECT);
+      for (style, label) in HitEffect::OPTIONS {
+        let response = ui.selectable_value(&mut data.appearance.effect_style, style, label);
+        explain(&response, &TIP_EFFECT);
+        manual_on_change(data, Field::EffectStyle, &response);
+      }
+    });
+    ui.horizontal_wrapped(|ui| {
+      ui.source_chip(data, Field::HitSoundVolume);
+      let response = ui.add(sound_volume_slider(&mut data.params.hit_sound_volume).text("打击音效总音量"));
+      explain(&response, &TIP_HIT_SOUND_VOLUME);
+      manual_on_change(data, Field::HitSoundVolume, &response);
+      if response.drag_stopped() {
+        sounds.style = true;
+      }
+    });
+    ui.hint("0% 为关闭；点击数值可输入百分比。");
     ui.horizontal_wrapped(|ui| {
       ui.source_chip(data, Field::SoundStyle);
       ui.label_tip("音效风格", &TIP_SOUND_STYLE);
@@ -736,16 +743,21 @@ impl UiExt for egui::Ui {
     });
   }
 
-  fn note_sound_editor(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, audio: &AudioEngine) {
+  fn note_sound_editor(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, audio: &mut AudioEngine) {
     let ui = self;
     let base = data.params.sound_style;
     let mut assigned = data.params.note_sounds.clone();
+    let mut volumes = data.params.note_volumes;
     ui.horizontal_wrapped(|ui| {
       ui.source_chip(data, Field::NoteSounds);
       ui.label_tip("按音符类型分配", &TIP_NOTE_SOUNDS);
       if ui.add_enabled(!assigned.is_auto(), egui::Button::new("全部跟随音效风格")).clicked() {
         assigned = NoteSoundMap::default();
       }
+    });
+    ui.horizontal_wrapped(|ui| {
+      ui.source_chip(data, Field::NoteVolumes);
+      ui.label_tip("每类音量", &TIP_NOTE_VOLUMES);
     });
     for kind in KINDS {
       let current = assigned.get(kind).cloned();
@@ -775,6 +787,21 @@ impl UiExt for egui::Ui {
       if choice != current {
         assigned.set(kind, choice.filter(|choice| !choice.is_file() || choice.file().is_some()));
       }
+      ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("音量").size(11.5).color(MUTED));
+        let mut volume = volumes.get(kind);
+        let response = ui.add_sized([150.0, 18.0], sound_volume_slider(&mut volume));
+        if response.changed() {
+          volumes.set(kind, volume);
+        }
+        if response.drag_stopped() {
+          let volume = volumes.get(kind);
+          if volume > 0.0 {
+            audio.play_choice(volume, kind, &assigned.choice(kind, base), base);
+          }
+        }
+      });
       if let Some(SoundChoice::File { path }) = assigned.get(kind) {
         ui.sound_path_row(data, paths, kind, path, audio);
       }
@@ -783,9 +810,13 @@ impl UiExt for egui::Ui {
       data.params.note_sounds = assigned;
       data.mark_manual(Field::NoteSounds);
     }
+    if volumes != data.params.note_volumes {
+      data.params.note_volumes = volumes;
+      data.mark_manual(Field::NoteVolumes);
+    }
   }
 
-  fn sound_path_row(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, kind: NoteKind, path: &str, audio: &AudioEngine) {
+  fn sound_path_row(&mut self, data: &mut AppData, paths: &mut SoundPathBuffers, kind: NoteKind, path: &str, audio: &mut AudioEngine) {
     let ui = self;
     let draft = paths.get_mut(kind);
     if draft != path {
@@ -805,7 +836,7 @@ impl UiExt for egui::Ui {
       }
       if ui.button("试听").on_hover_text("播放该音符类型当前的音效").clicked() {
         let choice = data.params.note_sounds.choice(kind, data.params.sound_style);
-        let volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
+        let volume = data.params.hit_volume(kind);
         audio.play_choice(volume, kind, &choice, data.params.sound_style);
       }
     });
@@ -963,4 +994,17 @@ impl UiExt for egui::Ui {
     });
     ui.hint("失误重开会立即从曲目开头重来，本次游玩不会写入历史。");
   }
+}
+
+/// A 0–200% feedback volume slider; `0` is shown as off.
+fn sound_volume_slider(volume: &mut f32) -> egui::Slider<'_> { egui::Slider::new(volume, 0.0..=2.0).custom_formatter(format_volume_percent).custom_parser(parse_volume_percent) }
+
+fn format_volume_percent(value: f64, _: RangeInclusive<usize>) -> String { if value <= 0.0 { "关".to_owned() } else { format!("{:.0}%", value * 100.0) } }
+
+fn parse_volume_percent(text: &str) -> Option<f64> {
+  let text = text.trim();
+  if text == "关" || text.eq_ignore_ascii_case("off") {
+    return Some(0.0);
+  }
+  text.trim_end_matches('%').parse::<f64>().ok().map(|percent| (percent / 100.0).clamp(0.0, 2.0))
 }

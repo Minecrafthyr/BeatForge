@@ -120,7 +120,6 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
           let response = ui.label(egui::RichText::new("默认谱面（不保存）").size(11.5).color(MUTED));
           explain(&response, &TIP_CHART_LIST);
         }
-        let mut summary = String::new();
         for (index, chart) in panel.song.charts.iter().enumerate() {
           ui.horizontal(|ui| {
             let selected = current && data.chart_index == Some(index);
@@ -134,9 +133,8 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
             explain(&response, &TIP_CHART_LIST);
             if response.clicked() {
               load_chart = Some(index);
-            }
-            chart.summary_into(&mut summary);
-            ui.hint(&summary);
+            };
+            ui.hint(chart.summary());
             let response = ui.add_enabled(current, egui::Button::new("载入").small());
             explain(&response, &TIP_CHART_LIST);
             if response.clicked() {

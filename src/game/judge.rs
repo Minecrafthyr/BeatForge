@@ -130,7 +130,7 @@ pub(super) fn break_hold(game: &mut Gameplay, index: usize) {
   let lane = game.notes[index].note.lane;
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Broken { started: game.time };
-  game.popup = Some(Popup { text: "错过", color: Judgement::Miss.color(), timer: 1.0, judgement: true });
+  game.popup = Some(Popup::judgement(Judgement::Miss));
   game.effects.push((lane, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }
@@ -150,7 +150,7 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   let NoteState::Pass { started, hit: false } = game.notes[index].state else { return };
   game.stats.add(Judgement::Perfect);
   game.notes[index].state = NoteState::Pass { started, hit: true };
-  game.popup = Some(Popup { text: Judgement::Perfect.label(), color: Judgement::Perfect.color(), timer: 1.0, judgement: true });
+  game.popup = Some(Popup::judgement(Judgement::Perfect));
   let note = game.notes[index].note;
   game.effects.push((note.lane, Judgement::Perfect.color()));
   game.pass_sounds_pending.push(note.kind);
@@ -164,7 +164,7 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   let lane = game.notes[index].note.lane;
   game.stats.add(judgement);
   game.notes[index].state = NoteState::Done;
-  game.popup = Some(Popup { text: judgement.label(), color: judgement.color(), timer: 1.0, judgement: true });
+  game.popup = Some(Popup::judgement(judgement));
   game.effects.push((lane, judgement.color()));
   if judgement != Judgement::Miss {
     game.hit_sounds_pending.push(game.notes[index].note.kind);
@@ -174,7 +174,7 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
 
 /// Plays queued hit and pass feedback, each capped so a dense chord cannot
 /// stack dozens of players in a single frame.
-pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
+pub fn play_hit_sounds(mut game: ResMut<Gameplay>, mut audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
   if background.inactive {
     game.hit_sounds_pending.clear();
     game.pass_sounds_pending.clear();
@@ -182,17 +182,24 @@ pub fn play_hit_sounds(mut game: ResMut<Gameplay>, audio: NonSendMut<AudioEngine
   }
   let hits = game.hit_sounds_pending.len().min(4);
   let passes = game.pass_sounds_pending.len().min(4);
-  if !game.hit_sound {
+  let volumes = game.hit_volumes;
+  if volumes.is_silent() {
     game.hit_sounds_pending.drain(..hits);
     game.pass_sounds_pending.drain(..passes);
     return;
   }
-  let (volume, style, note_sounds) = (game.hit_volume, game.sound_style, game.note_sounds.clone());
+  let (style, note_sounds) = (game.sound_style, game.note_sounds.clone());
   for kind in game.hit_sounds_pending.drain(..hits) {
-    audio.play_note(volume, kind, style, &note_sounds);
+    let volume = volumes.get(kind);
+    if volume > 0.0 {
+      audio.play_note(volume, kind, style, &note_sounds);
+    }
   }
   for kind in game.pass_sounds_pending.drain(..passes) {
-    audio.play_note(volume, kind, style, &note_sounds);
+    let volume = volumes.get(kind);
+    if volume > 0.0 {
+      audio.play_note(volume, kind, style, &note_sounds);
+    }
   }
 }
 
@@ -215,7 +222,7 @@ fn miss_note(game: &mut Gameplay, index: usize) {
   let lane = game.notes[index].note.lane;
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Done;
-  game.popup = Some(Popup { text: "错过", color: Judgement::Miss.color(), timer: 1.0, judgement: true });
+  game.popup = Some(Popup::judgement(Judgement::Miss));
   game.effects.push((lane, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Appearance;
+use crate::chart::NoteKind;
 use crate::input::KeyMode;
 
 /// A frequency band that contributes to the onset score, weighted by `gain`.
@@ -200,6 +201,45 @@ impl NoteSoundMap {
   pub fn files(&self) -> impl Iterator<Item = &str> { [&self.pass, &self.hit, &self.hold].into_iter().flatten().filter_map(SoundChoice::file) }
 }
 
+/// Per-note-kind feedback volume multipliers. Each one scales the global
+/// [`Params::hit_sound_volume`], so a kind at `0.0` is silent without touching
+/// the others.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteVolumes {
+  pub pass: f32,
+  pub hit: f32,
+  pub hold: f32,
+}
+
+impl NoteVolumes {
+  pub const SILENT: Self = Self { pass: 0.0, hit: 0.0, hold: 0.0 };
+  pub const UNITY: Self = Self { pass: 1.0, hit: 1.0, hold: 1.0 };
+
+  pub fn get(self, kind: NoteKind) -> f32 {
+    match kind {
+    NoteKind::Pass => self.pass,
+    NoteKind::Hit => self.hit,
+    NoteKind::Hold => self.hold,
+    }
+  }
+
+  pub fn set(&mut self, kind: NoteKind, volume: f32) {
+    let volume = volume.clamp(0.0, 2.0);
+    match kind {
+    NoteKind::Pass => self.pass = volume,
+    NoteKind::Hit => self.hit = volume,
+    NoteKind::Hold => self.hold = volume,
+    }
+  }
+
+  pub fn is_silent(self) -> bool { self == Self::SILENT }
+}
+
+impl Default for NoteVolumes {
+  fn default() -> Self { Self::UNITY }
+}
+
 /// All user-facing knobs. Difficulty presets overwrite the automatic fields;
 /// the manual fields are intentionally never touched by [`crate::difficulty`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -228,8 +268,15 @@ pub struct Params {
   pub auto_volume: bool = true,
   pub disable_video: bool = false,
   pub autoplay: bool = false,
-  /// Play a short feedback sound whenever a hit or pass note is collected.
-  pub hit_sound: bool = true,
+  /// Feedback sound volume multiplier: `0.0` turns the sounds off, `1.0` keeps
+  /// the default loudness and `2.0` doubles it.
+  pub hit_sound_volume: f32 = 1.0,
+  /// Per-kind multiplier applied on top of [`Params::hit_sound_volume`].
+  pub note_volumes: NoteVolumes = NoteVolumes::UNITY,
+  /// Pre-version-6 on/off switch, read only while migrating into
+  /// [`Params::hit_sound_volume`].
+  #[serde(default, rename = "hit_sound", skip_serializing)]
+  pub legacy_hit_sound: Option<bool> = None,
   /// Timbre of the hit and pass feedback sounds.
   pub sound_style: SoundStyle = SoundStyle::Crisp,
   /// Per-note-kind feedback sounds; kinds left empty follow `sound_style`.
@@ -293,7 +340,18 @@ impl Params {
 
   /// Main-song output volume after the per-track balance gain.
   pub fn output_volume(&self, balance: f32) -> f32 { (0.9 * self.playback_volume() * balance).clamp(0.0, 4.0) }
+
+  /// Effective feedback volume for one note kind. The global slider and the
+  /// kind's own multiplier both scale the song volume, so lowering any of them
+  /// lowers that kind's sound; `0.0` disables it.
+  pub fn hit_volume(&self, kind: NoteKind) -> f32 { (HIT_SOUND_BASE_VOLUME * self.playback_volume() * self.hit_sound_volume.clamp(0.0, 2.0) * self.note_volumes.get(kind).clamp(0.0, 2.0)).clamp(0.0, 1.0) }
+
+  /// Effective feedback volumes for every kind, as stored in [`crate::game::Gameplay`].
+  pub fn hit_volumes(&self) -> NoteVolumes { NoteVolumes { pass: self.hit_volume(NoteKind::Pass), hit: self.hit_volume(NoteKind::Hit), hold: self.hit_volume(NoteKind::Hold) } }
 }
+
+/// Loudness of the feedback sounds at song volume 1.0 and a 100% sound slider.
+pub const HIT_SOUND_BASE_VOLUME: f32 = 0.45;
 
 /// Perfect / good / normal half-windows in seconds.
 #[derive(Clone, Copy, Debug)]
@@ -308,9 +366,10 @@ pub struct Windows {
 /// replaced the single note-kind colors with per-kind color sets that can
 /// follow lanes, use one solid color, or override individual lanes. Version 4
 /// added the background fit and maximum decode resolution options. Version 5
-/// added the feedback sound style. These fields default through serde, so older
-/// files need no rewriting.
-pub const SETTINGS_VERSION: u32 = 5;
+/// added the feedback sound style. Version 6 replaced the hit sound switch with
+/// a 0–200% volume slider. These fields default through serde, so older files
+/// need no rewriting.
+pub const SETTINGS_VERSION: u32 = 6;
 
 /// How many previously opened files the "past charts" panel remembers.
 pub const RECENT_LIMIT: usize = 20;
@@ -434,6 +493,12 @@ pub fn load_settings() -> Option<Settings> {
 /// migrating older files. Version-2 files stored one solid color per note kind;
 /// move those into the new per-kind color sets.
 fn migrate_settings(settings: &mut Settings) {
+  if let Some(enabled) = settings.params.legacy_hit_sound.take()
+    && settings.version < 6
+    && !enabled
+  {
+    settings.params.hit_sound_volume = 0.0;
+  }
   if settings.version < 2 && settings.appearance.background_path.trim().is_empty() && settings.appearance.legacy_background_image.unwrap_or(true) {
     settings.appearance.background_path = crate::background::DEFAULT_BACKGROUND_PATH.to_owned();
   }
@@ -544,6 +609,53 @@ mod tests {
   }
 
   #[test]
+  fn hit_sound_volume_scales_with_the_song_and_zero_disables_it() {
+    let mut p = Params::default();
+    assert!((p.hit_volume(NoteKind::Hit) - HIT_SOUND_BASE_VOLUME).abs() < 1e-6);
+    p.hit_sound_volume = 0.0;
+    assert_eq!(p.hit_volume(NoteKind::Hit), 0.0);
+    p.hit_sound_volume = 2.0;
+    assert!((p.hit_volume(NoteKind::Hit) - HIT_SOUND_BASE_VOLUME * 2.0).abs() < 1e-6);
+    p.volume = 0.5;
+    assert!((p.hit_volume(NoteKind::Hit) - HIT_SOUND_BASE_VOLUME).abs() < 1e-6);
+    p.hit_sound_volume = 5.0;
+    p.volume = 2.0;
+    assert_eq!(p.hit_volume(NoteKind::Hit), 1.0, "the effective volume never exceeds full scale");
+  }
+
+  #[test]
+  fn each_note_kind_has_an_independent_volume_multiplier() {
+    let mut p = Params::default();
+    p.note_volumes.set(NoteKind::Pass, 0.0);
+    p.note_volumes.set(NoteKind::Hold, 1.5);
+    assert_eq!(p.hit_volume(NoteKind::Pass), 0.0);
+    assert!((p.hit_volume(NoteKind::Hit) - HIT_SOUND_BASE_VOLUME).abs() < 1e-6);
+    assert!((p.hit_volume(NoteKind::Hold) - HIT_SOUND_BASE_VOLUME * 1.5).abs() < 1e-6);
+    assert!(!p.hit_volumes().is_silent());
+    p.note_volumes = NoteVolumes::SILENT;
+    assert!(p.hit_volumes().is_silent());
+    p.note_volumes.set(NoteKind::Hit, 5.0);
+    assert_eq!(p.note_volumes.hit, 2.0, "per-kind volumes are clamped to the slider range");
+    let decoded: Params = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(decoded.note_volumes, p.note_volumes);
+  }
+
+  #[test]
+  fn legacy_hit_sound_switch_migrates_into_the_volume() {
+    let mut off: Settings = serde_json::from_str(r#"{"version":5,"params":{"hit_sound":false}}"#).unwrap();
+    migrate_settings(&mut off);
+    assert_eq!(off.params.hit_sound_volume, 0.0);
+
+    let mut on: Settings = serde_json::from_str(r#"{"version":5,"params":{"hit_sound":true}}"#).unwrap();
+    migrate_settings(&mut on);
+    assert_eq!(on.params.hit_sound_volume, 1.0);
+
+    let mut current: Settings = serde_json::from_str(r#"{"version":6,"params":{"hit_sound":false}}"#).unwrap();
+    migrate_settings(&mut current);
+    assert_eq!(current.params.hit_sound_volume, 1.0, "only pre-version-6 files are migrated");
+  }
+
+  #[test]
   fn stereo_merge_preserves_sides() {
     assert_eq!(channel_groups(2, 1), vec![vec![0, 1]]);
     assert_eq!(channel_groups(2, 2), vec![vec![0], vec![1]]);
@@ -648,14 +760,15 @@ mod tests {
   fn settings_round_trip_keeps_bands_and_appearance() {
     let mut settings = Settings::default();
     settings.params.gain_bands.push(BandGain::new(240.0, 960.0, 0.77));
-    settings.params.hit_sound = false;
+    settings.params.hit_sound_volume = 0.35;
     settings.appearance.show_fps = true;
     settings.appearance.background_fit = crate::app::BackgroundFit::Contain;
     settings.appearance.video_resolution = crate::app::VideoResolution::Hd1080;
     let text = serde_json::to_string(&settings).unwrap();
+    assert!(!text.contains("\"hit_sound\":"), "the legacy switch must not be written back");
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.params.gain_bands, settings.params.gain_bands);
-    assert!(!decoded.params.hit_sound);
+    assert_eq!(decoded.params.hit_sound_volume, 0.35);
     assert!(decoded.appearance.show_fps);
     assert_eq!(decoded.appearance.background_fit, crate::app::BackgroundFit::Contain);
     assert_eq!(decoded.appearance.video_resolution, crate::app::VideoResolution::Hd1080);

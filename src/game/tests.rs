@@ -117,9 +117,9 @@ fn judgements_queue_the_sound_of_their_note_kind() {
 }
 
 #[test]
-fn queued_sounds_are_dropped_when_hit_sound_is_off() {
+fn queued_sounds_are_dropped_when_hit_sound_volume_is_zero() {
   let mut game = Gameplay::synthetic();
-  game.hit_sound = false;
+  game.hit_volumes = crate::config::NoteVolumes::SILENT;
   game.hit_sounds_pending = vec![NoteKind::Hit; 2];
   game.pass_sounds_pending = vec![NoteKind::Pass];
   let mut world = World::new();

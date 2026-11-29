@@ -355,12 +355,11 @@ pub fn update_video(
 pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>, mut visuals: ParamSet<(Query<(&mut NoteVisual, &mut Sprite)>, Query<(&mut HoldPart, &mut Sprite)>)>) {
   let lane_count = game.lanes.len();
   game.key_mode = data.params.key_mode;
-  game.hit_sound = data.params.hit_sound;
   game.sound_style = data.params.sound_style;
   game.note_sounds.clone_from(&data.params.note_sounds);
   game.restart_threshold = data.params.restart_threshold;
   game.autoplay = data.params.autoplay || game.preview;
-  game.hit_volume = (data.params.playback_volume() * 0.45).clamp(0.0, 1.0);
+  game.hit_volumes = data.params.hit_volumes();
   game.hit_offset = data.params.hit_offset();
   game.windows = data.params.windows();
   game.speed = data.params.effective_note_speed();

@@ -73,8 +73,11 @@ pub struct AudioEngine {
   error: Option<String>,
   stretch: Option<StretchJob>,
   prepared: Option<(f32, Arc<[f32]>)>,
-  /// Cached feedback voices, shared by every hit and pass sound player.
-  sounds: FeedbackSounds,
+  /// Style whose two built-in voices are cached; `None` before the first load.
+  feedback_style: Option<SoundStyle>,
+  /// Currently used feedback samples, shared with every player playing them.
+  hit: Arc<[f32]>,
+  pass: Arc<[f32]>,
   /// Custom feedback sound files by path, decoded on first use.
   custom: HashMap<String, CustomSound>,
   /// Seconds of audio the device has accepted but not played yet.
@@ -96,9 +99,35 @@ impl AudioEngine {
       BufferSize::Fixed(frames) => *frames as f32 / config.sample_rate().get() as f32,
       BufferSize::Default => 0.0,
       };
-      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency, source_scale: 1.0, latency_source: 0.0 }
+      Self {
+        sink: Some(sink),
+        player: None,
+        error: None,
+        stretch: None,
+        prepared: None,
+        feedback_style: None,
+        hit: Arc::from([] as [f32; 0]),
+        pass: Arc::from([] as [f32; 0]),
+        custom: HashMap::new(),
+        output_latency,
+        source_scale: 1.0,
+        latency_source: 0.0,
+      }
     }
-    Err(error) => Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
+    Err(error) => Self {
+      sink: None,
+      player: None,
+      error: Some(error.to_string()),
+      stretch: None,
+      prepared: None,
+      feedback_style: None,
+      hit: Arc::from([] as [f32; 0]),
+      pass: Arc::from([] as [f32; 0]),
+      custom: HashMap::new(),
+      output_latency: 0.0,
+      source_scale: 1.0,
+      latency_source: 0.0,
+    },
     }
   }
 
@@ -225,20 +254,49 @@ impl AudioEngine {
   ///
   /// A file that failed to decode falls back to `sound_style`, so a broken path
   /// never silences the feedback.
-  pub fn play_note(&self, volume: f32, kind: NoteKind, sound_style: SoundStyle, note_sounds: &NoteSoundMap) { self.play_choice(volume, kind, &note_sounds.choice(kind, sound_style), sound_style) }
+  pub fn play_note(&mut self, volume: f32, kind: NoteKind, sound_style: SoundStyle, note_sounds: &NoteSoundMap) { self.play_choice(volume, kind, &note_sounds.choice(kind, sound_style), sound_style) }
 
   /// Plays one explicit [`SoundChoice`], e.g. to audition the sound a button
   /// would assign.
-  pub fn play_choice(&self, volume: f32, kind: NoteKind, choice: &SoundChoice, style: SoundStyle) {
-    let samples = {
-      let this = choice.file().and_then(|path| self.custom_file(path));
-      match this {
-      Some(x) => x,
-      None => (|| self.sounds.voice(style).pick(kind == Pass))(),
-      }
-    };
-    self.play_voice(samples, volume);
+  pub fn play_choice(&mut self, volume: f32, kind: NoteKind, choice: &SoundChoice, fallback: SoundStyle) {
+    if let Some(samples) = self.choice_samples(kind, choice, fallback) {
+      self.play_voice(samples, volume);
+    }
   }
+
+  /// Replaces the cached built-in samples with `style`'s hit and pass voices.
+  /// Only the currently used pair is kept, so switching styles frees the old
+  /// samples and reuses the new ones until another style replaces them.
+  pub fn load_feedback_style(&mut self, style: SoundStyle) {
+    if self.feedback_style == Some(style) {
+      return;
+    }
+    self.hit = Arc::from(render_voice(style, false));
+    self.pass = Arc::from(render_voice(style, true));
+    self.feedback_style = Some(style);
+  }
+
+  /// Samples a resolved choice plays. A style uses exactly that style's voice;
+  /// a custom file that is empty, missing or failed to decode falls back to
+  /// `fallback` so a broken path never silences the feedback.
+  fn choice_samples(&mut self, kind: NoteKind, choice: &SoundChoice, fallback: SoundStyle) -> Option<Arc<[f32]>> {
+    match choice {
+    SoundChoice::Style(style) => {
+      self.load_feedback_style(*style);
+      Some(self.voice(kind == Pass))
+    }
+    SoundChoice::File { .. } => match choice.file().and_then(|path| self.custom_file(path)) {
+    Some(samples) => Some(samples),
+    None => {
+      self.load_feedback_style(fallback);
+      Some(self.voice(kind == Pass))
+    }
+    },
+    }
+  }
+
+  /// Cached sample for a hit or pass feedback sound.
+  fn voice(&self, pass: bool) -> Arc<[f32]> { if pass { self.pass.clone() } else { self.hit.clone() } }
 
   /// Decodes `paths` and caches the result, keeping files that are already
   /// loaded. Bad paths are recorded so the settings page can explain them.
@@ -282,7 +340,22 @@ impl AudioEngine {
   /// [`AudioEngine::is_active`] stays false, like a machine without audio.
   /// Custom sound files still decode, so their errors are testable.
   #[cfg(test)]
-  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, sounds: FeedbackSounds::new(), custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
+  pub fn no_output() -> Self {
+    Self {
+      sink: None,
+      player: None,
+      error: None,
+      stretch: None,
+      prepared: None,
+      feedback_style: None,
+      hit: Arc::from([] as [f32; 0]),
+      pass: Arc::from([] as [f32; 0]),
+      custom: HashMap::new(),
+      output_latency: 0.0,
+      source_scale: 1.0,
+      latency_source: 0.0,
+    }
+  }
 }
 
 /// Uses ffmpeg's `atempo` filter (chained outside 0.5–2.0×) to change tempo
@@ -393,26 +466,6 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Result<Arc<[f32]>, String> {
     }
   }
   Ok(Arc::from(output))
-}
-
-/// Feedback voices for every [`SoundStyle`], rendered once at startup so no
-/// synthesis happens while a note is being judged.
-struct FeedbackSounds([FeedbackVoice; SoundStyle::ALL.len()]);
-
-struct FeedbackVoice {
-  hit: Arc<[f32]>,
-  pass: Arc<[f32]>,
-}
-
-impl FeedbackVoice {
-  /// Full hit voice, or the lighter pass tap.
-  fn pick(&self, pass: bool) -> Arc<[f32]> { if pass { self.pass.clone() } else { self.hit.clone() } }
-}
-
-impl FeedbackSounds {
-  fn new() -> Self { Self(SoundStyle::ALL.map(|style| FeedbackVoice { hit: Arc::from(render_voice(style, false)), pass: Arc::from(render_voice(style, true)) })) }
-
-  fn voice(&self, style: SoundStyle) -> &FeedbackVoice { &self.0[style.index()] }
 }
 
 /// Feedback samples share the 48 kHz stereo format of [`SharedSamples`].
@@ -541,27 +594,60 @@ mod tests {
 
   #[test]
   fn every_style_has_a_shorter_lighter_pass_voice() {
-    let sounds = FeedbackSounds::new();
+    let mut audio = AudioEngine::no_output();
     let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
-    let mut previous_hits: Option<&[f32]> = None;
+    let mut previous_hits: Option<Arc<[f32]>> = None;
     for style in SoundStyle::ALL {
-      let voice = sounds.voice(style);
-      assert!(!voice.hit.is_empty() && !voice.pass.is_empty(), "{style:?} must have both voices");
-      assert!(voice.hit.iter().chain(voice.pass.iter()).all(|sample| sample.is_finite() && sample.abs() <= 1.0), "{style:?} must stay finite and unclipped");
-      assert!(voice.pass.len() < voice.hit.len(), "{style:?} pass tap must be shorter than the hit");
-      assert!(peak(&voice.pass) < peak(&voice.hit), "{style:?} pass tap must be lighter than the hit");
+      audio.load_feedback_style(style);
+      let hit = audio.hit.clone();
+      let pass = audio.pass.clone();
+      assert!(!hit.is_empty() && !pass.is_empty(), "{style:?} must have both voices");
+      assert!(hit.iter().chain(pass.iter()).all(|sample| sample.is_finite() && sample.abs() <= 1.0), "{style:?} must stay finite and unclipped");
+      assert!(pass.len() < hit.len(), "{style:?} pass tap must be shorter than the hit");
+      assert!(peak(&pass) < peak(&hit), "{style:?} pass tap must be lighter than the hit");
       if let Some(previous) = previous_hits {
-        assert_ne!(previous, &*voice.hit, "{style:?} hit voice must differ from the last style");
+        assert_ne!(&*previous, &*hit, "{style:?} hit voice must differ from the last style");
       }
-      previous_hits = Some(&voice.hit);
+      previous_hits = Some(hit);
     }
   }
 
   #[test]
+  fn only_the_current_style_is_cached() {
+    let mut audio = AudioEngine::no_output();
+    assert_eq!(audio.feedback_style, None, "constructing the engine must not render any voice");
+    assert!(audio.hit.is_empty() && audio.pass.is_empty());
+    audio.load_feedback_style(SoundStyle::Bell);
+    assert_eq!(audio.feedback_style, Some(SoundStyle::Bell));
+    assert!(!audio.hit.is_empty() && !audio.pass.is_empty(), "loading a style fills both samples");
+    let bell = audio.hit.clone();
+    audio.load_feedback_style(SoundStyle::Bell);
+    assert!(Arc::ptr_eq(&bell, &audio.hit), "reloading the same style reuses the pair");
+    audio.load_feedback_style(SoundStyle::Wood);
+    assert_eq!(audio.feedback_style, Some(SoundStyle::Wood));
+    assert!(!Arc::ptr_eq(&bell, &audio.hit), "switching styles replaces the pair");
+  }
+
+  #[test]
+  fn assigned_styles_are_played_instead_of_the_global_fallback() {
+    let mut audio = AudioEngine::no_output();
+    let hit = audio.choice_samples(NoteKind::Hit, &SoundChoice::Style(SoundStyle::Bell), SoundStyle::Crisp).unwrap();
+    assert_eq!(audio.feedback_style, Some(SoundStyle::Bell), "a per-kind style wins over the fallback");
+    assert_eq!(&*hit, &*audio.hit);
+    let pass = audio.choice_samples(NoteKind::Pass, &SoundChoice::Style(SoundStyle::Bell), SoundStyle::Crisp).unwrap();
+    assert_eq!(&*pass, &*audio.pass, "the pass tap follows the assigned style too");
+
+    let broken = audio.choice_samples(NoteKind::Hit, &SoundChoice::File { path: "missing.wav".into() }, SoundStyle::Crisp).unwrap();
+    assert_eq!(audio.feedback_style, Some(SoundStyle::Crisp), "an undecodable file falls back to the global style");
+    assert_eq!(&*broken, &*audio.hit);
+  }
+
+  #[test]
   fn pass_tap_is_brief_enough_for_dense_charts() {
-    let sounds = FeedbackSounds::new();
+    let mut audio = AudioEngine::no_output();
     for style in SoundStyle::ALL {
-      let seconds = sounds.voice(style).pass.len() as f32 / 2.0 / SOUND_RATE;
+      audio.load_feedback_style(style);
+      let seconds = audio.pass.len() as f32 / 2.0 / SOUND_RATE;
       assert!(seconds <= 0.08, "{style:?} pass tap lasts {seconds}s");
     }
   }

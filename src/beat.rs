@@ -3,6 +3,8 @@
 //! The grid is deliberately simple: one dominant tempo, one phase, and a
 //! sixteenth-note step. Charts snap their onset times to this grid.
 
+use crate::analysis::BANDS;
+
 /// A beat grid in source-audio seconds.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BeatGrid {
@@ -29,7 +31,7 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
   let max_lag = ((60.0 / (60.0 * hop_seconds)).round() as usize).min(frames / 2).max(min_lag + 1);
   let mean = envelope.iter().sum::<f32>() / frames as f32;
   let centered: Vec<f32> = envelope.iter().map(|value| value - mean).collect();
-  let variance = centered.iter().map(|value| value * value).sum::<f32>();
+  let variance: f32 = centered.iter().map(|value| value * value).sum();
   if variance <= 1e-12 {
     return BeatGrid::default();
   }
@@ -89,9 +91,7 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
     let mut position = offset as f32;
     while position < frames as f32 {
       let index = position.round() as usize;
-      if let Some(value) = envelope.get(index) {
-        score += *value;
-      }
+      envelope.get(index).map(|v| score += v);
       position += period;
     }
     if score > phase_score {
@@ -111,15 +111,14 @@ pub fn snap(time: f32, duration: f32, grid: BeatGrid) -> Option<f32> {
 
 /// Builds the envelope used for tempo detection from merged band flux.
 pub fn envelope(flux: &[f32], channels: usize, frames: usize) -> Vec<f32> {
-  let bands = crate::analysis::N_BANDS;
   (0..frames)
     .map(|frame| {
-      let mut sum = 0.0;
-      for channel in 0..channels {
-        let row = (channel * frames + frame) * bands;
-        sum += flux[row..row + bands].iter().sum::<f32>();
-      }
-      sum
+      (0..channels)
+        .flat_map(|channel| {
+          let row = (channel * frames + frame) * BANDS;
+          flux[row..row + BANDS].iter()
+        })
+        .sum()
     })
     .collect()
 }

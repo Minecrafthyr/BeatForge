@@ -33,4 +33,6 @@ pub(super) fn open_preview(preview: &mut PreviewPanel, from_pause: bool) {
   preview.listening = None;
   preview.compact = false;
   preview.auto_test = false;
+  preview.chart_changed = false;
+  preview.restart_paused = false;
 }
