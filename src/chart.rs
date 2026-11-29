@@ -269,6 +269,11 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
 fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: BeatGrid, params: &Params, frequency: &Range<f32>, lane_count: usize, loudness_reference: f32, pitch_ranks: &[f32]) {
   let min_gap = if params.difficulty <= 4 { 0.50 } else { 0.32 };
   let loud_threshold = 0.52;
+  let holds = chart_holds(chart);
+  // The selected notes are time-sorted. Pass notes added below are appended
+  // after them and are at least `min_gap` apart, which is wider than the
+  // proximity window, so they can never be the closest note to a new one.
+  let note_times: Vec<f32> = chart.notes.iter().map(|note| note.time).collect();
   let mut last_added = f32::NEG_INFINITY;
   for frame in 2..merged.frames.saturating_sub(2) {
     let channel = (0..merged.channels).max_by(|a, b| merged.rms_at(*a, frame).total_cmp(&merged.rms_at(*b, frame))).unwrap_or(0);
@@ -283,12 +288,16 @@ fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: B
     if time - last_added < min_gap {
       continue;
     }
-    if chart.notes.iter().any(|note| (note.time - time).abs() < min_gap * 0.8) {
+    // Notes are time-sorted here, so only the neighbourhood of the nearest
+    // later note can overlap instead of scanning the whole chart.
+    let window = min_gap * 0.8;
+    let first = note_times.partition_point(|note_time| *note_time < time - window);
+    if note_times[first..].first().is_some_and(|note_time| (note_time - time).abs() < window) {
       continue;
     }
     let centroid = merged.centroid[channel * merged.frames + frame];
     let lane = if pitch_ranks.is_empty() { lane_for(centroid, frequency, lane_count) } else { lane_for_rank(centroid, pitch_ranks, lane_count) };
-    if inside_hold(chart, lane, time) {
+    if inside_hold(&holds, lane, time) {
       continue;
     }
     chart.notes.push(Note { time, lane, kind: Pass, duration: 0.0, channel, strength: level.min(2.0) });
@@ -364,24 +373,50 @@ fn choose_lane(preferred: usize, lanes: usize, time: f32, lane_free: &[f32], rol
   best.map(|(lane, _)| lane)
 }
 
-fn inside_hold(chart: &Chart, lane: usize, time: f32) -> bool { chart.notes.iter().any(|note| note.kind == Hold && note.lane == lane && time > note.time + 0.01 && time < note.end() - 0.01) }
+/// Every hold in the chart as `(lane, start, end)`. Building it once turns the
+/// per-candidate hold test into a linear scan of holds instead of all notes.
+fn chart_holds(chart: &Chart) -> Vec<(usize, f32, f32)> { chart.notes.iter().filter(|note| note.kind == Hold).map(|note| (note.lane, note.time, note.end())).collect() }
+
+fn inside_hold(holds: &[(usize, f32, f32)], lane: usize, time: f32) -> bool { holds.iter().any(|&(hold_lane, start, end)| hold_lane == lane && time > start + 0.01 && time < end - 0.01) }
+
+/// True when `times` (sorted) already contains a note within 0.12 s of `time`.
+fn nearby_note(times: &[f32], time: f32) -> bool {
+  let index = times.partition_point(|slot| *slot < time - 0.12);
+  times[index..].first().is_some_and(|slot| (slot - time).abs() < 0.12)
+}
+
+fn insert_time(times: &mut Vec<f32>, time: f32) {
+  let index = times.partition_point(|slot| *slot < time);
+  times.insert(index, time);
+}
 
 fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Range<f32>, lane_count: usize) {
   let mut counts = [0usize; 8];
   chart.lane_counts_into(&mut counts);
+  let holds = chart_holds(chart);
+  // Per-lane sorted note times, so the "already a note within 0.12 s" test on
+  // an empty lane is a binary search instead of a full chart scan per candidate.
+  let mut lane_times: [Vec<f32>; 8] = std::array::from_fn(|_| vec![]);
+  for note in &chart.notes {
+    if let Some(times) = lane_times.get_mut(note.lane) {
+      times.push(note.time);
+    }
+  }
+  for times in lane_times.iter_mut().take(lane_count) {
+    times.sort_by(f32::total_cmp);
+  }
   for (lane, &count) in counts.iter().take(lane_count).enumerate() {
     if count > 0 {
       continue;
     }
+    let times = &mut lane_times[lane];
     let mut added = 0;
     for candidate in candidates.iter().filter(|candidate| lane_for(candidate.centroid, frequency, lane_count) == lane) {
-      if inside_hold(chart, lane, candidate.time) {
-        continue;
-      }
-      if chart.notes.iter().any(|note| note.lane == lane && (note.time - candidate.time).abs() < 0.12) {
+      if inside_hold(&holds, lane, candidate.time) || nearby_note(times, candidate.time) {
         continue;
       }
       chart.notes.push(Note { time: candidate.time, lane, kind: Hit, duration: 0.0, channel: candidate.channel, strength: candidate.strength.min(2.0) });
+      insert_time(times, candidate.time);
       added += 1;
       if added >= 2 {
         break;
@@ -389,11 +424,11 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
     }
     if added == 0 {
       let fallback = if lane == 0 {
-        candidates.iter().filter(|candidate| !inside_hold(chart, lane, candidate.time)).min_by(|a, b| a.centroid.total_cmp(&b.centroid))
+        candidates.iter().filter(|candidate| !inside_hold(&holds, lane, candidate.time)).min_by(|a, b| a.centroid.total_cmp(&b.centroid))
       } else if lane + 1 == lane_count {
-        candidates.iter().filter(|candidate| !inside_hold(chart, lane, candidate.time)).max_by(|a, b| a.centroid.total_cmp(&b.centroid))
+        candidates.iter().filter(|candidate| !inside_hold(&holds, lane, candidate.time)).max_by(|a, b| a.centroid.total_cmp(&b.centroid))
       } else {
-        candidates.iter().find(|candidate| !inside_hold(chart, lane, candidate.time))
+        candidates.iter().find(|candidate| !inside_hold(&holds, lane, candidate.time))
       };
       if let Some(candidate) = fallback {
         chart.notes.push(Note { time: candidate.time, lane, kind: Hit, duration: 0.0, channel: candidate.channel, strength: candidate.strength.min(2.0) });
@@ -405,7 +440,7 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
 /// A hit note whose onset lies under a hold cylinder in the same lane is
 /// unreadable, so drop it.
 fn strip_hits_inside_holds(chart: &mut Chart) {
-  let holds: Vec<(usize, f32, f32)> = chart.notes.iter().filter(|note| note.kind == Hold).map(|note| (note.lane, note.time, note.end())).collect();
+  let holds = chart_holds(chart);
   if holds.is_empty() {
     return;
   }

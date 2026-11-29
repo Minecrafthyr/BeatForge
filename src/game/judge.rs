@@ -182,6 +182,11 @@ pub fn play_hit_sounds(mut game: ResMut<Gameplay>, mut audio: NonSendMut<AudioEn
   }
   let hits = game.hit_sounds_pending.len().min(4);
   let passes = game.pass_sounds_pending.len().min(4);
+  // Most frames have no judgement; cloning the per-kind sound map (which can
+  // hold custom paths) is only justified when a sound is actually played.
+  if hits == 0 && passes == 0 {
+    return;
+  }
   let volumes = game.hit_volumes;
   if volumes.is_silent() {
     game.hit_sounds_pending.drain(..hits);

@@ -353,6 +353,11 @@ pub fn update_video(
 /// Applies settings changed while paused (or between games) to the live
 /// gameplay copies, note visuals and the main-song volume.
 pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: NonSend<AudioEngine>, mut visuals: ParamSet<(Query<(&mut NoteVisual, &mut Sprite)>, Query<(&mut HoldPart, &mut Sprite)>)>) {
+  // Reapplying an unchanged snapshot would clone the note-sound map and rewrite
+  // every note sprite's color on every frame.
+  if !data.is_changed() {
+    return;
+  }
   let lane_count = game.lanes.len();
   game.key_mode = data.params.key_mode;
   game.sound_style = data.params.sound_style;
@@ -401,11 +406,15 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
 }
 
 /// Keeps lane backgrounds, receptors and key hints in sync with the three
-/// separately configurable color categories.
+/// separately configurable color categories. The pressed receptor tint is
+/// refreshed by `update_notes`, so only an appearance edit needs this system.
 pub fn sync_lane_entities(
   data: Res<AppData>, game: Res<Gameplay>, mut backgrounds: Query<(&LaneBackground, &mut Sprite), Without<LaneReceptor>>, mut receptors: Query<(&LaneReceptor, &mut Sprite), Without<LaneBackground>>,
   mut labels: Query<(&LaneKeyLabel, &mut Text2d, &mut TextColor)>,
 ) {
+  if !data.is_changed() {
+    return;
+  }
   let lane_count = game.lanes.len();
   let style = data.appearance.lane_style;
   let lane_alpha = data.appearance.lane_alpha.clamp(0.0, 1.0);
@@ -429,6 +438,9 @@ pub fn sync_lane_entities(
 }
 
 pub fn sync_backdrop(data: Res<AppData>, mut backdrops: Query<&mut Sprite, With<Backdrop>>) {
+  if !data.is_changed() {
+    return;
+  }
   let alpha = data.appearance.backdrop_alpha.clamp(0.0, 1.0);
   for mut sprite in &mut backdrops {
     sprite.color = data.appearance.backdrop_color_bevy().with_alpha(alpha);

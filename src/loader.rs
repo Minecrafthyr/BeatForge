@@ -130,10 +130,14 @@ fn parse_rate(text: &str) -> f32 {
 
 /// Decodes the first audio stream to interleaved f32 at 48 kHz.
 pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
+  let channels = channels.max(1);
+  let channel_arg = channels.to_string();
+  let sample_rate_arg = DECODE_RATE.to_string();
+
   let mut child = Command::new("ffmpeg")
     .args(["-v", "error", "-nostdin", "-i"])
     .arg(path)
-    .args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", &DECODE_RATE.to_string(), "pipe:1"])
+    .args(["-map", "0:a:0", "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ac", &channel_arg, "-ar", &sample_rate_arg, "pipe:1"])
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -165,11 +169,8 @@ pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
     }
     };
     pending.extend_from_slice(&buffer[..read]);
-    let complete = pending.len() / 4 * 4;
-    samples.reserve(complete / 4);
-    for bytes in pending[..complete].as_chunks::<4>().0 {
-      samples.push(f32::from_le_bytes(*bytes));
-    }
+    let complete = pending.len() & !3;
+    samples.extend(pending[..complete].as_chunks::<4>().0.iter().copied().map(f32::from_le_bytes));
     pending.drain(..complete);
   }
 
@@ -182,8 +183,7 @@ pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
   if samples.is_empty() {
     return Err("解码结果为空".into());
   }
-  let usable = samples.len() - samples.len() % channels.max(1);
-  samples.truncate(usable);
+  samples.truncate(samples.len() - samples.len() % channels);
   Ok(samples)
 }
 
@@ -248,7 +248,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<Box<Load
   progress(0.1, "解码音频…");
   let samples = decode_audio(path, info.audio_channels)?;
   progress(0.2, "分析频谱…");
-  let mut analysis_progress = |p: f32| progress(0.15 + p * 0.8, "分析频谱…");
+  let mut analysis_progress = |p: f32| progress(0.2 + p * 0.7, "分析频谱…");
   let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);
   let stereo = to_stereo(samples, info.audio_channels);
   let balance_gain = crate::audio::balance_gain(&stereo);

@@ -8,7 +8,32 @@ use super::style::*;
 use super::tips::*;
 use super::widgets::open_chart_info;
 use crate::app::{AppData, ChartInfoPanel, RESULT_LOOP_DELAY, RecentPanel, Screen};
+use crate::config::RecentSong;
 use crate::tuning::Field;
+
+/// Cached existence checks for the rows of the "switch chart" overlay. A stat
+/// syscall per row per frame is wasted work; the paths only change when the
+/// list itself changes. Public because it appears in [`recent_ui`]'s signature.
+#[derive(Default)]
+pub struct MissingCache {
+  paths: Vec<String>,
+  missing: Vec<bool>,
+}
+
+impl MissingCache {
+  fn refresh(&mut self, entries: &[RecentSong]) {
+    let stale = self.paths.len() != entries.len() || self.paths.iter().zip(entries).any(|(cached, entry)| *cached != entry.path);
+    if !stale {
+      return;
+    }
+    self.paths.clear();
+    self.paths.extend(entries.iter().map(|entry| entry.path.clone()));
+    self.missing.clear();
+    self.missing.extend(self.paths.iter().map(|path| !std::path::Path::new(path).is_file()));
+  }
+
+  fn is_missing(&self, index: usize) -> bool { self.missing.get(index).copied().unwrap_or(true) }
+}
 
 pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next: ResMut<NextState<Screen>>) {
   let Ok(ctx) = contexts.ctx_mut() else { return };
@@ -115,13 +140,14 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
 
 /// Overlay listing previously opened files. Entered from either the menu or
 /// the chart info page, so it is drawn after both of them.
-pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>, mut chart_info: ResMut<ChartInfoPanel>) {
+pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>, mut chart_info: ResMut<ChartInfoPanel>, mut missing_files: Local<MissingCache>) {
   if !panel.open {
     return;
   }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   apply_contrast_style(ctx, &data.appearance);
   let entries = &data.recent;
+  missing_files.refresh(entries);
   let current_hash = data.song_hash;
   let selected = panel.selected.filter(|&index| index < entries.len());
   let pending_delete = panel.confirm_delete.filter(|&index| index < entries.len());
@@ -186,7 +212,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
               }
             });
           });
-          let missing = !std::path::Path::new(&entry.path).is_file();
+          let missing = missing_files.is_missing(index);
           let path_width = ui.available_width().max(80.0);
           ui.clipped_label(&entry.path, egui::RichText::new(&entry.path).size(10.5).color(if missing { DANGER } else { MUTED }), path_width);
           if pending_delete == Some(index) {
@@ -208,20 +234,27 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
     }
 
     ui.section_separator();
-    if let Some(entry) = selected.and_then(|index| entries.get(index)) {
-      let song = crate::song::load_song(entry.hash);
-      let missing = !std::path::Path::new(&entry.path).is_file();
-      ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("谱面记录").size(12.5).strong().color(ACCENT));
-        ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.5).color(MUTED));
-        ui.label(egui::RichText::new(format!("{} 个谱面设置 · {} 次游玩", song.charts.len(), song.history.len())).size(10.5).color(MUTED));
-        if let Some(best) = song.best() {
-          ui.label(egui::RichText::new(format!("最佳 {:07} · {:.2}%", best.score, best.accuracy * 100.0)).size(10.5).color(GOLD));
+    if let Some(index) = selected {
+      let entry = &entries[index];
+      // Parse the selected chart's JSON at most once per selection instead of
+      // reading and decoding the file again on every frame.
+      if panel.selected_song.as_ref().is_none_or(|(hash, _)| *hash != entry.hash) {
+        panel.selected_song = Some((entry.hash, crate::song::load_song(entry.hash)));
+      }
+      let missing = missing_files.is_missing(index);
+      if let Some((_, song)) = &panel.selected_song {
+        ui.horizontal_wrapped(|ui| {
+          ui.label(egui::RichText::new("谱面记录").size(12.5).strong().color(ACCENT));
+          ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.5).color(MUTED));
+          ui.label(egui::RichText::new(format!("{} 个谱面设置 · {} 次游玩", song.charts.len(), song.history.len())).size(10.5).color(MUTED));
+          if let Some(best) = song.best() {
+            ui.label(egui::RichText::new(format!("最佳 {:07} · {:.2}%", best.score, best.accuracy * 100.0)).size(10.5).color(GOLD));
+          }
+          ui.label(egui::RichText::new(if missing { "文件不存在" } else { "文件存在" }).size(10.5).color(if missing { DANGER } else { MUTED }));
+        });
+        if !song.charts.is_empty() {
+          ui.hint("谱面设置：".to_string() + &song.charts.iter().take(6).map(|chart| &chart.name).join(" · "));
         }
-        ui.label(egui::RichText::new(if missing { "文件不存在" } else { "文件存在" }).size(10.5).color(if missing { DANGER } else { MUTED }));
-      });
-      if !song.charts.is_empty() {
-        ui.hint("谱面设置：".to_string() + &song.charts.iter().take(6).map(|chart| &chart.name).join(" · "));
       }
     } else {
       ui.hint("选择一条记录查看它的谱面设置与游玩记录。");
@@ -249,6 +282,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
     match data.delete_recent_chart(index) {
     Ok(()) => {
       panel.confirm_delete = None;
+      panel.selected_song = None;
       panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
       panel.error = None;
       if chart_info.target == deleted_hash {

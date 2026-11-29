@@ -6,15 +6,29 @@
 //! per-channel allocation count low.
 
 use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
 
 pub const FFT_SIZE: usize = 2048;
 pub const HOP: usize = 512;
 pub const BANDS: usize = 48;
 pub const MIN_HZ: f32 = 30.0;
 pub const MAX_HZ: f32 = 16_000.0;
+/// Fewest frames worth handing to one worker; below this a thread costs more
+/// than the FFTs it would run.
+const MIN_PARALLEL_FRAMES: usize = 512;
+/// How often the caller's progress callback is refreshed while workers run.
+const PROGRESS_POLL: Duration = Duration::from_millis(50);
+/// Completion is checked more often than progress is reported, so a short but
+/// wide analysis is not stalled by the reporting interval.
+const COMPLETION_POLL: Duration = Duration::from_millis(5);
+/// Upper bound for analysis workers, so a long track cannot monopolize every
+/// core the desktop and the audio engine need.
+const MAX_WORKERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BandInfo {
@@ -114,38 +128,8 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
 
   let mut planner = FftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
-  let mut buffer = [Complex::default(); FFT_SIZE];
   let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands { energy: vec![0.0; frames * BANDS], flux: vec![0.0; frames * BANDS], centroid_hz: vec![0.0; frames], rms: vec![0.0; frames] }).collect();
-
-  for frame in 0..frames {
-    let start = frame * HOP;
-    for (channel, out) in spectra.iter_mut().enumerate() {
-      let mut sum_sq = 0.0;
-      for (i, slot) in buffer.iter_mut().enumerate() {
-        let sample = samples[(start + i) * channels + channel];
-        sum_sq += sample * sample;
-        *slot = Complex::new(sample * window[i], 0.0);
-      }
-      fft.process(&mut buffer);
-      out.rms[frame] = (sum_sq / FFT_SIZE as f32).sqrt();
-
-      let mut weighted = 0.0;
-      let mut weight = 0.0;
-      for (band, (lo, hi)) in bins.iter().enumerate() {
-        let power: f32 = buffer[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
-        let amplitude = (power / (hi - lo) as f32).sqrt() / (FFT_SIZE as f32 * 0.5);
-        let energy = amplitude.mul_add(8.0, 1.0).ln();
-        out.energy[frame * BANDS + band] = energy;
-        weighted += amplitude * bands[band].center_hz;
-        weight += amplitude;
-      }
-      out.centroid_hz[frame] = if weight > 1e-9 { weighted / weight } else { 0.0 };
-    }
-
-    if frame % 64 == 0 && frames > 0 {
-      progress(frame as f32 / frames as f32);
-    }
-  }
+  analyze_spectra(&fft, samples, channels, frames, &window, &bands, &bins, &mut spectra, progress);
 
   for out in &mut spectra {
     normalize(out, frames);
@@ -161,6 +145,139 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
     bands,
     channels: spectra,
     waveform: waveform_peaks(samples, channels, 1024),
+  }
+}
+
+/// One worker's slice of one channel's feature matrices, covering
+/// `rms.len()` consecutive analysis frames starting at `first_frame`.
+struct ChunkJob<'a> {
+  channel: usize,
+  first_frame: usize,
+  energy: &'a mut [f32],
+  centroid_hz: &'a mut [f32],
+  rms: &'a mut [f32],
+}
+
+/// Number of frame/channel units to run concurrently. One core is kept free for
+/// the UI, audio device and any background programs; the FFT plan itself is
+/// shared because `rustfft::Fft` is `Sync`.
+fn worker_budget(total_units: usize) -> usize {
+  let available = std::thread::available_parallelism().map_or(1, |threads| threads.get().saturating_sub(1)).clamp(1, MAX_WORKERS);
+  available.min(total_units.div_ceil(MIN_PARALLEL_FRAMES).max(1))
+}
+
+/// Splits every channel's frame range into chunks and analyses the chunks
+/// concurrently, writing disjoint slices so no locking is needed. A single
+/// worker (short tracks, or a machine with only one usable core) runs the
+/// chunks in order and reports progress per frame.
+fn analyze_spectra(fft: &Arc<dyn Fft<f32>>, samples: &[f32], channels: usize, frames: usize, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], spectra: &mut [ChannelBands], progress: &mut dyn FnMut(f32)) {
+  if frames == 0 || channels == 0 {
+    return;
+  }
+  let total_units = frames * channels;
+  let workers = worker_budget(total_units);
+  let per_channel = workers.div_ceil(channels).max(1).min(frames.div_ceil(MIN_PARALLEL_FRAMES).max(1));
+  let chunk_frames = frames.div_ceil(per_channel).max(1);
+
+  let mut jobs = Vec::new();
+  for (channel, out) in spectra.iter_mut().enumerate() {
+    let mut energy = out.energy.as_mut_slice();
+    let mut centroid_hz = out.centroid_hz.as_mut_slice();
+    let mut rms = out.rms.as_mut_slice();
+    let mut first_frame = 0;
+    while first_frame < frames {
+      let len = chunk_frames.min(frames - first_frame);
+      let (energy_chunk, remaining) = energy.split_at_mut(len * BANDS);
+      energy = remaining;
+      let (centroid_chunk, remaining) = centroid_hz.split_at_mut(len);
+      centroid_hz = remaining;
+      let (rms_chunk, remaining) = rms.split_at_mut(len);
+      rms = remaining;
+      jobs.push(ChunkJob { channel, first_frame, energy: energy_chunk, centroid_hz: centroid_chunk, rms: rms_chunk });
+      first_frame += len;
+    }
+  }
+
+  let done = AtomicUsize::new(0);
+  // A single-core budget runs every channel in order; spawning one thread per
+  // channel would otherwise exceed the budget on small or many-channel inputs.
+  if workers <= 1 || jobs.len() <= 1 {
+    for job in jobs {
+      let report = |units: usize| progress(units as f32 / total_units as f32);
+      analyze_chunk(fft.as_ref(), samples, channels, job, window, bands, bins, &done, report);
+    }
+    return;
+  }
+
+  // One thread per batch, never more than the worker budget, so a source with
+  // more channels than the machine has cores does not oversubscribe it.
+  let worker_count = workers.min(jobs.len()).max(1);
+  let mut batches: Vec<Vec<ChunkJob>> = (0..worker_count).map(|_| Vec::new()).collect();
+  for (index, job) in jobs.into_iter().enumerate() {
+    batches[index % worker_count].push(job);
+  }
+  std::thread::scope(|scope| {
+    let mut handles = Vec::with_capacity(batches.len());
+    for batch in batches {
+      let fft = Arc::clone(fft);
+      let done = &done;
+      handles.push(scope.spawn(move || {
+        for job in batch {
+          analyze_chunk(fft.as_ref(), samples, channels, job, window, bands, bins, done, |_| {});
+        }
+      }));
+    }
+    let mut reported = None;
+    while !handles.iter().all(|handle| handle.is_finished()) {
+      let due = reported.is_none_or(|reported: Instant| reported.elapsed() >= PROGRESS_POLL);
+      if due {
+        progress((done.load(Ordering::Relaxed).min(total_units)) as f32 / total_units as f32);
+        reported = Some(Instant::now());
+      }
+      std::thread::sleep(COMPLETION_POLL);
+    }
+    for handle in handles {
+      handle.join().expect("spectral analysis worker panicked");
+    }
+  });
+}
+
+/// Analyses one chunk for one channel. The FFT plan is shared, while the
+/// working buffer and RustFFT's scratch space are allocated once per chunk:
+/// `Fft::process` would allocate a full-size scratch buffer for every single
+/// frame.
+#[allow(clippy::too_many_arguments)]
+fn analyze_chunk(fft: &dyn Fft<f32>, samples: &[f32], channels: usize, job: ChunkJob<'_>, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], done: &AtomicUsize, mut report: impl FnMut(usize)) {
+  let ChunkJob { channel, first_frame, energy, centroid_hz, rms } = job;
+  let mut buffer = [Complex::default(); FFT_SIZE];
+  let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+  for local in 0..rms.len() {
+    let start = (first_frame + local) * HOP;
+    let mut sum_sq = 0.0;
+    for (i, slot) in buffer.iter_mut().enumerate() {
+      let sample = samples[(start + i) * channels + channel];
+      sum_sq += sample * sample;
+      *slot = Complex::new(sample * window[i], 0.0);
+    }
+    fft.process_with_scratch(&mut buffer, &mut scratch);
+    rms[local] = (sum_sq / FFT_SIZE as f32).sqrt();
+
+    let mut weighted = 0.0;
+    let mut weight = 0.0;
+    let energy = &mut energy[local * BANDS..local * BANDS + BANDS];
+    for (band, (lo, hi)) in bins.iter().enumerate() {
+      let power: f32 = buffer[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
+      let amplitude = (power / (hi - lo) as f32).sqrt() / (FFT_SIZE as f32 * 0.5);
+      energy[band] = amplitude.mul_add(8.0, 1.0).ln();
+      weighted += amplitude * bands[band].center_hz;
+      weight += amplitude;
+    }
+    centroid_hz[local] = if weight > 1e-9 { weighted / weight } else { 0.0 };
+
+    let units = done.fetch_add(1, Ordering::Relaxed) + 1;
+    if units % 64 == 0 {
+      report(units);
+    }
   }
 }
 
@@ -261,5 +378,37 @@ mod tests {
   fn percentile_interpolates() {
     assert!((percentile([1.0, 2.0, 3.0], 0.5) - 2.0).abs() < 1e-6);
     assert_eq!(percentile([], 0.5), 0.0);
+  }
+
+  /// Long enough for the worker pool to split both channels into several
+  /// frame chunks; each channel must still land in its own feature matrix.
+  #[test]
+  fn stereo_channels_stay_separate_across_worker_chunks() {
+    let rate = 48_000u32;
+    let frames = rate as usize * 9;
+    let mut samples = Vec::with_capacity(frames * 2);
+    for frame in 0..frames {
+      let t = frame as f32 / rate as f32;
+      let left = (std::f32::consts::TAU * 220.0 * t).sin() * 0.5;
+      let right = (std::f32::consts::TAU * 3_000.0 * t).sin() * 0.25;
+      samples.extend([left, right]);
+    }
+    let analysis = analyze(&samples, 2, rate);
+    assert_eq!(analysis.channels.len(), 2);
+
+    let dominant_hz = |channel: usize| {
+      let data = &analysis.channels[channel];
+      let frame = data.rms.len() / 2;
+      let band = (0..BANDS).max_by(|&a, &b| data.energy_at(frame, a).total_cmp(&data.energy_at(frame, b))).unwrap();
+      analysis.bands[band].center_hz
+    };
+    let left_hz = dominant_hz(0);
+    let right_hz = dominant_hz(1);
+    assert!((left_hz - 220.0).abs() < 40.0, "left channel dominant {left_hz} Hz");
+    assert!((right_hz - 3_000.0).abs() < 450.0, "right channel dominant {right_hz} Hz");
+    for (&left, &right) in analysis.channels[0].rms.iter().zip(&analysis.channels[1].rms) {
+      assert!((left / right - 2.0).abs() < 0.02, "left {left}, right {right}");
+    }
+    assert!(analysis.channels.iter().all(|channel| channel.energy.iter().chain(&channel.flux).chain(&channel.centroid_hz).all(|value| value.is_finite())));
   }
 }

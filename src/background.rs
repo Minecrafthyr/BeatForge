@@ -285,14 +285,19 @@ pub fn update_custom_background(
     return;
   }
   let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
-  let requested = {
-    let path = data.appearance.background_path.trim();
-    (!path.is_empty() && !is_bundled_default(path)).then(|| BackgroundRequest { path: PathBuf::from(path), max_edge })
+  // Compare against the live request without materializing a `PathBuf` every
+  // frame; only an actual change needs to stop or restart the decoder.
+  let path = data.appearance.background_path.trim();
+  let wanted = (!path.is_empty() && !is_bundled_default(path)).then_some(path);
+  let unchanged = match (&custom.requested, wanted) {
+  (None, None) => true,
+  (Some(request), Some(path)) => request.max_edge == max_edge && request.path == Path::new(path),
+  _ => false,
   };
-  if requested != custom.requested {
+  if !unchanged {
     custom.stop(&mut commands);
-    custom.requested = requested.clone();
-    if let Some(request) = requested {
+    custom.requested = wanted.map(|path| BackgroundRequest { path: PathBuf::from(path), max_edge });
+    if let Some(request) = custom.requested.clone() {
       custom.start(&mut commands, &mut images, request.path, request.max_edge);
     }
   }

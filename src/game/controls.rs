@@ -60,11 +60,11 @@ pub fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Gameplay>, 
   let judging = game.started && !game.autoplay;
   if !judging {
     // Before the song starts (and during autoplay) presses still light a
-    // receptor and pop a small flash so the player can verify the layout.
+    // receptor and pop a small flash so the player can verify the layout, but
+    // they judge nothing: a hit sound only belongs to a note actually hit.
     for &key in keys.get_just_pressed() {
       let lane = feedback_lane(&game, key);
       game.effects.push((lane, Judgement::Perfect.color()));
-      game.hit_sounds_pending.push(Hit);
     }
     return;
   }

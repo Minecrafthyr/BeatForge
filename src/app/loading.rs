@@ -95,7 +95,12 @@ fn poll_slot(slot: &Mutex<Option<Receiver<PathBuf>>>) -> Option<PathBuf> {
 }
 
 pub fn poll_load(mut data: ResMut<AppData>, options: Res<StartOptions>, mut next: ResMut<NextState<Screen>>, mut started: Local<bool>) {
-  data.poll();
+  // Idle frames must not touch `AppData` mutably: the change tick would make
+  // every `is_changed` gate below (settings auto-save, appearance sync, sound
+  // loading) run again for no reason.
+  if data.is_loading() {
+    data.poll();
+  }
   if options.auto_start && !*started && !data.is_loading() && data.media.is_some() {
     *started = true;
     data.ensure_chart();

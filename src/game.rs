@@ -276,7 +276,14 @@ impl Gameplay {
 /// Decodes custom feedback sound files as soon as they are assigned, so the
 /// settings page can report a bad path and the first judgement after changing
 /// one already plays the right buffer. Runs on every screen, not just gameplay.
-pub fn load_note_sounds(data: Res<AppData>, mut audio: NonSendMut<AudioEngine>) { audio.load_sound_files(data.params.note_sounds.files()); }
+pub fn load_note_sounds(data: Res<AppData>, mut audio: NonSendMut<AudioEngine>) {
+  // Only an assignment change can introduce a new file; an idle frame has
+  // nothing to decode and must not walk the cache.
+  if !data.is_changed() {
+    return;
+  }
+  audio.load_sound_files(data.params.note_sounds.files());
+}
 
 /// Starts the post-pause countdown instead of resuming immediately.
 ///
@@ -615,8 +622,14 @@ pub fn finish_song(mut game: ResMut<Gameplay>, mut data: ResMut<AppData>, mut au
   if game.finished || game.paused || game.resuming || !game.started || game.preview {
     return;
   }
+  // The chart-end scan below is only relevant once the nominal duration is
+  // reached; on every other frame the early return must not walk all notes.
+  let audio_ended = game.audio_ok && audio.finished();
+  if game.time < game.duration && !audio_ended {
+    return;
+  }
   let last_note = game.notes.iter().map(|runtime| runtime.note.end()).fold(0.0, f32::max);
-  let audio_done = game.audio_ok && audio.finished() && game.time >= last_note + 0.4;
+  let audio_done = audio_ended && game.time >= last_note + 0.4;
   if game.time < game.duration && !audio_done {
     return;
   }

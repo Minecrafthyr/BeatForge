@@ -79,6 +79,9 @@ pub struct RecentPanel {
   pub confirm_delete: Option<usize>,
   /// Missing-file / load error shown inside the panel.
   pub error: Option<String>,
+  /// Play data of the selected entry, cached by content hash. Reading it from
+  /// disk on every frame would mean a file read and JSON parse per frame.
+  pub selected_song: Option<(u64, SongData)>,
 }
 
 #[derive(Clone, Debug)]

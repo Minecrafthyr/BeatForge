@@ -116,6 +116,33 @@ fn judgements_queue_the_sound_of_their_note_kind() {
   assert_eq!(world.resource::<Gameplay>().hit_sounds_pending, vec![NoteKind::Hold], "a completed hold queues a hold sound");
 }
 
+/// A press that judges no note must stay silent: before the song starts and
+/// during autoplay only the warm-up flash may show, and a lane with nothing in
+/// the judgement window must not feed the sound queue either.
+#[test]
+fn presses_that_hit_no_note_stay_silent() {
+  for (started, autoplay) in [(false, false), (true, true), (true, false)] {
+    let mut world = World::new();
+    let mut input = ButtonInput::<KeyCode>::default();
+    input.press(KeyCode::KeyD);
+    let mut game = Gameplay::synthetic();
+    game.started = started;
+    game.autoplay = autoplay;
+    game.lanes = vec![Lane { x: 0.0, key: KeyCode::KeyD, pressed: false, last_press: f32::NEG_INFINITY }];
+    world.insert_resource(input);
+    world.insert_resource(game);
+    world.insert_resource(SettingsPanel::default());
+    world.insert_resource(PreviewPanel::default());
+    world.insert_non_send(AudioEngine::no_output());
+
+    world.run_system_once(handle_keys).expect("handle_keys runs");
+    let game = world.resource::<Gameplay>();
+    assert!(game.hit_sounds_pending.is_empty(), "started={started} autoplay={autoplay}: a press with no note must be silent");
+    let warm_up_flash = usize::from(!started || autoplay);
+    assert_eq!(game.effects.len(), warm_up_flash, "started={started} autoplay={autoplay}: only the warm-up press flashes");
+  }
+}
+
 #[test]
 fn queued_sounds_are_dropped_when_hit_sound_volume_is_zero() {
   let mut game = Gameplay::synthetic();

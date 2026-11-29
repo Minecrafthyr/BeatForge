@@ -21,7 +21,12 @@ impl Default for ScreenInfo {
 }
 
 pub fn update_screen_info(windows: Query<&OnMonitor, With<PrimaryWindow>>, monitors: Query<&Monitor>, mut info: ResMut<ScreenInfo>) {
-  info.max_edge = windows.single().ok().and_then(|on_monitor| monitors.get(on_monitor.0).ok()).map(|monitor| monitor.physical_width.max(monitor.physical_height)).filter(|edge| *edge > 1).unwrap_or(1920);
+  let max_edge = windows.single().ok().and_then(|on_monitor| monitors.get(on_monitor.0).ok()).map(|monitor| monitor.physical_width.max(monitor.physical_height)).filter(|edge| *edge > 1).unwrap_or(1920);
+  // Writing the same value would mark the resource changed and wake every
+  // consumer (background restart check) on every frame.
+  if info.max_edge != max_edge {
+    info.max_edge = max_edge;
+  }
 }
 use crate::config::Params;
 
@@ -89,7 +94,10 @@ pub fn update_background_state(windows: Query<(Entity, &Window), With<PrimaryWin
 /// does not hammer the disk on every frame.
 #[derive(Resource, Default)]
 pub struct ConfigSync {
-  snapshot: String,
+  /// Last snapshot written to disk. Comparing it directly avoids serializing
+  /// the whole settings object on every frame a UI panel marks `AppData`
+  /// changed just by holding a mutable handle to it.
+  saved: Option<crate::config::Settings>,
   debounce: f32,
   pub error: Option<String>,
 }
@@ -99,9 +107,8 @@ pub struct ConfigSync {
 pub fn settings_need_sync(data: Res<AppData>, sync: Res<ConfigSync>) -> bool { data.is_changed() || sync.debounce > 0.0 }
 
 pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
-  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, recent: &data.recent };
-  let Ok(encoded) = serde_json::to_string(&settings) else { return };
-  if encoded == sync.snapshot {
+  let unchanged = sync.saved.as_ref().is_some_and(|saved| saved.params == data.params && saved.appearance == data.appearance && saved.recent == data.recent);
+  if unchanged {
     sync.debounce = 0.0;
     return;
   }
@@ -112,9 +119,10 @@ pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<Co
   if sync.debounce > 0.0 {
     return;
   }
+  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, recent: &data.recent };
   match crate::config::save_settings(&settings) {
   Ok(()) => {
-    sync.snapshot = encoded;
+    sync.saved = Some(crate::config::Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone(), recent: data.recent.clone() });
     sync.error = None;
   }
   Err(error) => sync.error = Some(error),

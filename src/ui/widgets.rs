@@ -5,6 +5,7 @@ pub(super) fn open_recent_panel(panel: &mut RecentPanel, data: &AppData) {
   panel.error = None;
   panel.confirm_delete = None;
   panel.selected = (!data.recent.is_empty()).then_some(0);
+  panel.selected_song = None;
 }
 
 /// Opens the chart info page for `target`, copying its data into the panel.
