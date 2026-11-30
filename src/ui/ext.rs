@@ -829,7 +829,8 @@ impl UiExt for egui::Ui {
     let ui = self;
     let draft = paths.get_mut(kind);
     if draft != path {
-      draft.clone_from(&path.to_owned());
+      draft.clear();
+      draft.push_str(path);
     }
     ui.horizontal(|ui| {
       ui.add_space(8.0);

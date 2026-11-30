@@ -71,20 +71,12 @@ impl Chart {
 
   pub fn last_note_time(&self) -> f32 { self.notes.last().map_or(0.0, Note::end) }
 
-  /// Fills `counts` with the number of notes in each lane.
-  pub fn lane_counts_into(&self, counts: &mut [usize]) {
-    counts.fill(0);
-    for note in &self.notes {
-      if let Some(slot) = counts.get_mut(note.lane) {
-        *slot += 1;
-      }
-    }
-  }
-
   /// Number of notes in each lane.
   pub fn lane_counts(&self) -> Box<[usize]> {
     let mut counts = vec![0; self.lane_count].into_boxed_slice();
-    self.lane_counts_into(&mut counts);
+    for note in &self.notes {
+      counts[note.lane] += 1;
+    }
     counts
   }
 }
@@ -238,9 +230,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   // instead of drifting with the local selection.
   let mut pitch_ranks: Vec<f32> = candidates.iter().map(|candidate| candidate.centroid).collect();
   pitch_ranks.sort_by(f32::total_cmp);
-  let mut sustain_levels: Vec<f32> = candidates.iter().map(|candidate| candidate.before_loudness.max(candidate.after_loudness)).collect();
-  sustain_levels.sort_by(f32::total_cmp);
-  let sustain_reference = percentile(sustain_levels, 0.72).max(1e-3);
+  let sustain_reference = percentile(candidates.iter().map(|candidate| candidate.before_loudness.max(candidate.after_loudness)), 0.72).max(1e-3);
   let sustain_cut = sustain_reference * (1.0 - (params.hold_ratio - 0.14) * 0.5).clamp(0.68, 1.0);
   let mut lane_free = vec![f32::NEG_INFINITY; lane_count];
   let mut roll = 0x9E37_79B9_7F4A_7C15u64;
@@ -391,16 +381,13 @@ fn insert_time(times: &mut Vec<f32>, time: f32) {
 }
 
 fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Range<f32>, lane_count: usize) {
-  let mut counts = [0usize; 8];
-  chart.lane_counts_into(&mut counts);
+  let counts = chart.lane_counts();
   let holds = chart_holds(chart);
   // Per-lane sorted note times, so the "already a note within 0.12 s" test on
   // an empty lane is a binary search instead of a full chart scan per candidate.
-  let mut lane_times: [Vec<f32>; 8] = std::array::from_fn(|_| vec![]);
+  let mut lane_times = vec![vec![]; chart.lane_count];
   for note in &chart.notes {
-    if let Some(times) = lane_times.get_mut(note.lane) {
-      times.push(note.time);
-    }
+    lane_times[note.lane].push(note.time);
   }
   for times in lane_times.iter_mut().take(lane_count) {
     times.sort_by(f32::total_cmp);
@@ -411,12 +398,12 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
     }
     let times = &mut lane_times[lane];
     let mut added = 0;
-    for candidate in candidates.iter().filter(|candidate| lane_for(candidate.centroid, frequency, lane_count) == lane) {
-      if inside_hold(&holds, lane, candidate.time) || nearby_note(times, candidate.time) {
+    for &Candidate { time, channel, strength, .. } in candidates.iter().filter(|c| lane_for(c.centroid, frequency, lane_count) == lane) {
+      if inside_hold(&holds, lane, time) || nearby_note(times, time) {
         continue;
       }
-      chart.notes.push(Note { time: candidate.time, lane, kind: Hit, duration: 0.0, channel: candidate.channel, strength: candidate.strength.min(2.0) });
-      insert_time(times, candidate.time);
+      chart.notes.push(Note { time, lane, kind: Hit, duration: 0.0, channel, strength: strength.min(2.0) });
+      insert_time(times, time);
       added += 1;
       if added >= 2 {
         break;
@@ -424,21 +411,21 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
     }
     if added == 0 {
       let fallback = if lane == 0 {
-        candidates.iter().filter(|candidate| !inside_hold(&holds, lane, candidate.time)).min_by(|a, b| a.centroid.total_cmp(&b.centroid))
+        candidates.iter().filter(|c| !inside_hold(&holds, lane, c.time)).min_by(|a, b| a.centroid.total_cmp(&b.centroid))
       } else if lane + 1 == lane_count {
-        candidates.iter().filter(|candidate| !inside_hold(&holds, lane, candidate.time)).max_by(|a, b| a.centroid.total_cmp(&b.centroid))
+        candidates.iter().filter(|c| !inside_hold(&holds, lane, c.time)).max_by(|a, b| a.centroid.total_cmp(&b.centroid))
       } else {
-        candidates.iter().find(|candidate| !inside_hold(&holds, lane, candidate.time))
+        candidates.iter().find(|c| !inside_hold(&holds, lane, c.time))
       };
-      if let Some(candidate) = fallback {
-        chart.notes.push(Note { time: candidate.time, lane, kind: Hit, duration: 0.0, channel: candidate.channel, strength: candidate.strength.min(2.0) });
+      if let Some(&Candidate { time, channel, strength, .. }) = fallback {
+        chart.notes.push(Note { time, lane, kind: Hit, duration: 0.0, channel, strength: strength.min(2.0) });
       }
     }
   }
 }
 
 /// A hit note whose onset lies under a hold cylinder in the same lane is
-/// unreadable, so drop it.
+/// unreachable, so drop it.
 fn strip_hits_inside_holds(chart: &mut Chart) {
   let holds = chart_holds(chart);
   if holds.is_empty() {
@@ -493,11 +480,7 @@ fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: 
   let mut scores = vec![0.0f32; frames];
   for frame in 0..frames {
     let row = base + frame * BANDS;
-    let mut passed = 0.0;
-    for (range, threshold) in &gates {
-      let energy: f32 = merged.energy[row + range.start..row + range.end].iter().sum::<f32>() / range.len() as f32;
-      passed += smoothstep(*threshold, 1.0, energy);
-    }
+    let passed: f32 = gates.iter().map(|(range, threshold)| smoothstep(*threshold, 1.0, merged.energy[row + range.start..row + range.end].iter().sum::<f32>() / range.len() as f32)).sum();
     scores[frame] = weighted[frame] * (0.2 + 0.8 * passed / gates.len() as f32);
   }
   scores

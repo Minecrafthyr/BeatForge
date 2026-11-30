@@ -93,7 +93,9 @@ pub fn detect(envelope: &[f32], hop_seconds: f32, frame_offset: f32) -> BeatGrid
     let mut position = offset as f32;
     while position < frames as f32 {
       let index = position.round() as usize;
-      envelope.get(index).map(|v| score += v);
+      if let Some(v) = envelope.get(index) {
+        score += v;
+      };
       position += period;
     }
     if score > phase_score {

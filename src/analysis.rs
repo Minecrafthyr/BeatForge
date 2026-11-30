@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
@@ -66,24 +67,22 @@ pub struct Analysis {
   /// Time of the first analysis frame's center, in seconds.
   pub frame_offset: f32,
   pub duration: f32,
-  pub bands: Vec<BandInfo>,
+  pub bands: [BandInfo; 48],
   pub channels: Vec<ChannelBands>,
   /// Peak amplitude per bucket, used to draw a waveform.
   pub waveform: Vec<f32>,
 }
 
 /// Log-spaced band layout for a given sample rate.
-pub fn fine_bands(sample_rate: u32) -> Vec<BandInfo> {
+pub fn fine_bands(sample_rate: u32) -> [BandInfo; 48] {
   let nyquist = sample_rate as f32 * 0.5;
   let high = MAX_HZ.min(nyquist * 0.95);
   let ratio = (high / MIN_HZ).powf(1.0 / BANDS as f32);
-  (0..BANDS)
-    .map(|i| {
-      let low_hz = MIN_HZ * ratio.powi(i as i32);
-      let high_hz = MIN_HZ * ratio.powi(i as i32 + 1);
-      BandInfo { low_hz, high_hz, center_hz: (low_hz * high_hz).sqrt() }
-    })
-    .collect()
+  std::array::from_fn::<_, BANDS, _>(|i| {
+    let low_hz = MIN_HZ * ratio.powi(i as i32);
+    let high_hz = MIN_HZ * ratio.powi(i as i32 + 1);
+    BandInfo { low_hz, high_hz, center_hz: (low_hz * high_hz).sqrt() }
+  })
 }
 
 /// Inclusive-exclusive range of fine bands overlapping `range` Hz.
@@ -95,22 +94,22 @@ pub fn band_range(bands: &[BandInfo], range: Range<f32>) -> Range<usize> {
 
 /// Linear-interpolated percentile of `values` (0..=1). Returns 0 for empty input.
 pub fn percentile(values: impl IntoIterator<Item = f32>, p: f32) -> f32 {
-  let mut sorted: Vec<f32> = values.into_iter().filter(|v| v.is_finite()).collect();
-  if sorted.is_empty() {
+  let mut buf: Vec<_> = values.into_iter().filter(|v| v.is_finite()).collect();
+  percentile_buf(&mut buf, p)
+}
+pub fn percentile_buf(buf: &mut [f32], p: f32) -> f32 {
+  if buf.is_empty() {
     return 0.0;
   }
-  let pos = p.clamp(0.0, 1.0) * (sorted.len() - 1) as f32;
+  let pos = p.clamp(0.0, 1.0) * (buf.len() - 1) as f32;
   let lo = pos.floor() as usize;
-  let hi = pos.ceil() as usize;
   let frac = pos - lo as f32;
-  // Only the two order statistics around `pos` are needed, so select them
-  // instead of sorting the whole sample.
-  let lo_value = *sorted.select_nth_unstable_by(lo, f32::total_cmp).1;
-  if lo == hi {
+  let lo_value = *buf.select_nth_unstable_by(lo, f32::total_cmp).1;
+  if frac == 0.0 {
     return lo_value;
   }
-  let hi_value = *sorted.select_nth_unstable_by(hi, f32::total_cmp).1;
-  lo_value * (1.0 - frac) + hi_value * frac
+  let hi_value = *buf.select_nth_unstable_by(lo + 1, f32::total_cmp).1;
+  lo_value + (hi_value - lo_value) * frac
 }
 
 /// Analyze interleaved f32 PCM. `channels` must be at least 1.
@@ -255,12 +254,15 @@ fn analyze_chunk(fft: &dyn RealToComplex<f32>, samples: &[f32], channels: usize,
   let mut scratch = vec![Complex::default(); fft.get_scratch_len()];
   for local in 0..rms.len() {
     let start = (first_frame + local) * HOP;
-    let mut sum_sq = 0.0;
-    for (i, slot) in buffer.iter_mut().enumerate() {
-      let sample = samples[(start + i) * channels + channel];
-      sum_sq += sample * sample;
-      *slot = sample * window[i];
-    }
+    let sum_sq: f32 = buffer
+      .par_iter_mut()
+      .enumerate()
+      .map(|(i, slot)| {
+        let sample = samples[(start + i) * channels + channel];
+        *slot = sample * window[i];
+        sample * sample
+      })
+      .sum();
     fft.process_with_scratch(&mut buffer, &mut spectrum, &mut scratch).expect("analysis FFT buffers have the planned lengths");
     rms[local] = (sum_sq / FFT_SIZE as f32).sqrt();
 
@@ -299,11 +301,14 @@ fn band_bins(bands: &[BandInfo], sample_rate: u32) -> Vec<(usize, usize)> {
 fn normalize(out: &mut ChannelBands, frames: usize) {
   let ChannelBands { energy, flux, .. } = out;
   let n = frames * BANDS;
-  let energy = &mut energy[..n];
+  let rows = energy[..n].as_chunks_mut::<BANDS>().0;
+  let mut buf = Vec::new();
   for b in 0..BANDS {
-    let reference = percentile(energy.as_chunks_mut::<BANDS>().0.iter().map(|f| f[b]), 0.98);
+    buf.clear();
+    buf.extend(rows.iter().map(|frame| frame[b]).filter(|v| v.is_finite()));
+    let reference = percentile_buf(&mut buf, 0.98);
     if reference > 1e-4 {
-      energy.as_chunks_mut::<BANDS>().0.iter_mut().for_each(|frame| frame[b] = (frame[b] / reference).clamp(0.0, 1.0));
+      rows.iter_mut().for_each(|frame| frame[b] = (frame[b] / reference).clamp(0.0, 1.0));
     }
   }
   let flux = &mut flux[..n];
@@ -312,7 +317,9 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
       *dst = (curr - prev).max(0.0);
     }
   }
-  let reference = percentile(flux.iter().copied(), 0.99);
+  buf.clear();
+  buf.extend_from_slice(flux);
+  let reference = percentile_buf(&mut buf, 0.99);
   if reference > 1e-5 {
     flux.iter_mut().for_each(|v| *v = (*v / reference).clamp(0.0, 1.0));
   } else {
@@ -327,6 +334,7 @@ pub fn waveform_peaks(samples: &[f32], channels: usize, buckets: usize) -> Vec<f
   }
   let buckets = buckets.min(frames);
   (0..buckets)
+    .into_par_iter()
     .map(|b| {
       let start = b * frames / buckets;
       let end = ((b + 1) * frames / buckets).max(start + 1);

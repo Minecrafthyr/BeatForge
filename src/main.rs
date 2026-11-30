@@ -1,5 +1,5 @@
 //! BeatForge player: menu, chart preview and the rhythm game itself.
-
+#![allow(clippy::too_many_arguments)]
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -13,8 +13,11 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{PresentMode, PrimaryWindow, WindowResolution};
 use bevy_egui::EguiPlugin;
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn main() {
+  let _profiler = dhat::Profiler::new_heap();
   let options = match parse_args() {
   Ok(options) => options,
   Err(message) => {

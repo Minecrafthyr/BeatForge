@@ -1,7 +1,7 @@
 //! BeatForge: turn audio into a rhythm-game chart, then play it.
 
 #![feature(default_field_values)]
-
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub mod analysis;
 pub mod app;
 pub mod audio;

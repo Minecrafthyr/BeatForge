@@ -395,10 +395,18 @@ fn decode_sound_file(path: &str) -> Result<Arc<[f32]>, String> {
   let rate = decoder.sample_rate().get();
   let max_frames = MAX_CUSTOM_SECONDS as usize * SOUND_RATE as usize;
   let mut samples = Vec::with_capacity(48_000 * 2);
-  // Rodio's resampler can return an empty stream for Vorbis files, so the source is mixed down first (where rate conversion leaves it untouched) and converted to 48 kHz afterwards.
-  for frame in decoder.collect::<Vec<f32>>().chunks(channels).take(max_frames) {
-    let mono = frame.iter().sum::<f32>() / channels as f32;
-    samples.extend([mono, mono]);
+  // Rodio's resampler can return an empty stream for Vorbis files, so the source is mixed down first (where rate conversion leaves it untouched) and converted to 48 kHz afterwards. The iterator is capped before decoding, so a long file never materializes a full decoded buffer just to be truncated below.
+  let mut sum = 0.0;
+  let mut in_frame = 0;
+  for sample in decoder.take(max_frames * channels) {
+    sum += sample;
+    in_frame += 1;
+    if in_frame == channels {
+      let mono = sum / channels as f32;
+      samples.extend([mono, mono]);
+      sum = 0.0;
+      in_frame = 0;
+    }
   }
   resample(&samples, rate, SOUND_RATE as u32)
 }
@@ -522,22 +530,29 @@ pub fn balance_gain(stereo: &[f32]) -> f32 {
   if stereo.len() < FRAME_LEN {
     return 1.0;
   }
-  let mut levels: Vec<f32> = stereo
-    .as_chunks::<FRAME_LEN>()
-    .0
+  // The peak rides along with the per-frame RMS pass, so the whole track is
+  // scanned once (in parallel) instead of once for levels and once for peak.
+  let (frames, rest) = stereo.as_chunks::<FRAME_LEN>();
+  let stats: Vec<(f32, f32)> = frames
     .par_iter()
-    .filter_map(|frame| {
-      let rms = (frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32).sqrt();
-      (rms > 1e-4).then_some(rms)
+    .map(|frame| {
+      let mut power = 0.0;
+      let mut peak = 0.0f32;
+      for sample in *frame {
+        power = sample.mul_add(sample, power);
+        peak = peak.max(sample.abs());
+      }
+      ((power / frame.len() as f32).sqrt(), peak)
     })
     .collect();
+  let peak = rest.iter().fold(stats.iter().map(|&(_, peak)| peak).fold(0.0f32, f32::max), |peak, sample| peak.max(sample.abs()));
+  let mut levels: Vec<f32> = stats.into_iter().filter_map(|(rms, _)| (rms > 1e-4).then_some(rms)).collect();
   if levels.is_empty() {
     return 1.0;
   }
   let middle = levels.len() / 2;
   let median = *levels.select_nth_unstable_by(middle, f32::total_cmp).1;
   let gain = (TARGET_RMS / median).clamp(MIN_GAIN, MAX_GAIN);
-  let peak = stereo.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
   if peak > 1e-4 { gain.min(0.98 / peak) } else { 1.0 }
 }
 

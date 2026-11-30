@@ -128,8 +128,10 @@ fn parse_rate(text: &str) -> f32 {
   if denominator > 0.0 { numerator / denominator } else { 0.0 }
 }
 
-/// Decodes the first audio stream to interleaved f32 at 48 kHz.
-pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
+/// Decodes the first audio stream to interleaved f32 at 48 kHz. `duration` is
+/// only a capacity hint: reserving the decoded size up front avoids repeatedly
+/// reallocating and copying a multi-minute buffer while it grows.
+pub fn decode_audio(path: &Path, channels: usize, duration: f32) -> Result<Vec<f32>, String> {
   let channels = channels.max(1);
   let channel_arg = channels.to_string();
   let sample_rate_arg = DECODE_RATE.to_string();
@@ -155,7 +157,7 @@ pub fn decode_audio(path: &Path, channels: usize) -> Result<Vec<f32>, String> {
     text
   });
 
-  let mut samples = vec![];
+  let mut samples = Vec::with_capacity((duration.clamp(0.0, 3600.0) * DECODE_RATE as f32 * channels as f32) as usize);
   let mut pending = Vec::with_capacity(64 * 1024 + 3);
   let mut buffer = [0u8; 64 * 1024];
   loop {
@@ -252,15 +254,18 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: b
       scope.spawn(move || preload_first_frame(path, size, hardware_decode))
     });
     progress(0.06, if info.has_video { "解码音频与视频首帧…" } else { "解码音频…" });
-    let samples = decode_audio(path, info.audio_channels)?;
+    let samples = decode_audio(path, info.audio_channels, info.duration)?;
     let first_frame = frame.and_then(|handle| handle.join().ok()).flatten();
     let hash = hash.join().map_err(|_| "计算文件哈希线程异常结束".to_string())??;
     Ok((hash, info, samples, first_frame))
   })?;
   progress(0.2, "分析频谱…");
-  let mut analysis_progress = |p: f32| progress(0.2 + p * 0.7, "分析频谱…");
+  let mut analysis_progress = |p: f32| progress(0.2 + p * 0.65, "分析频谱…");
   let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);
+
+  progress(0.9, "混合声道…");
   let stereo = to_stereo(samples, info.audio_channels);
+  progress(0.95, "响度均衡…");
   let balance_gain = crate::audio::balance_gain(&stereo);
   progress(1.0, "就绪");
   Ok(Box::new(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame }))
