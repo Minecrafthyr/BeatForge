@@ -3,6 +3,8 @@
 //! The grid is deliberately simple: one dominant tempo, one phase, and a
 //! sixteenth-note step. Charts snap their onset times to this grid.
 
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
 use crate::analysis::BANDS;
 
 /// A beat grid in source-audio seconds.
@@ -112,6 +114,7 @@ pub fn snap(time: f32, duration: f32, grid: BeatGrid) -> Option<f32> {
 /// Builds the envelope used for tempo detection from merged band flux.
 pub fn envelope(flux: &[f32], channels: usize, frames: usize) -> Vec<f32> {
   (0..frames)
+    .into_par_iter()
     .map(|frame| {
       (0..channels)
         .flat_map(|channel| {

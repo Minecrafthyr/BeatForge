@@ -93,12 +93,12 @@ pub fn menu_ui(
               if browse.clicked() {
                 picker.open();
               }
-              let recent_button = ui.button("切换谱面…");
+              let recent_button = ui.button("切换曲目…");
               explain(&recent_button, &TIP_RECENT);
               if recent_button.clicked() {
                 open_songs_panel(&mut recent, data);
               }
-              let chart_info_button = ui.button("谱面信息…");
+              let chart_info_button = ui.button("曲目信息…");
               explain(&chart_info_button, &TIP_CHART_INFO);
               if chart_info_button.clicked() {
                 open_songs_info(&mut chart_info, data, data.song_hash);

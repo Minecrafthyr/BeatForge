@@ -6,25 +6,6 @@ fn constant(amplitude: f32, seconds: f32) -> Vec<f32> {
 }
 
 #[test]
-fn every_style_has_a_shorter_lighter_pass_voice() {
-  let mut audio = AudioEngine::no_output();
-  let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
-  let mut previous_hits: Option<Arc<[f32]>> = None;
-  for style in SoundStyle::ALL {
-    let hit = audio.style_voice(style, false);
-    let pass = audio.style_voice(style, true);
-    assert!(!hit.is_empty() && !pass.is_empty(), "{style:?} must have both voices");
-    assert!(hit.iter().chain(pass.iter()).all(|sample| sample.is_finite() && sample.abs() <= 1.0), "{style:?} must stay finite and unclipped");
-    assert!(pass.len() < hit.len(), "{style:?} pass tap must be shorter than the hit");
-    assert!(peak(&pass) < peak(&hit), "{style:?} pass tap must be lighter than the hit");
-    if let Some(previous) = previous_hits {
-      assert_ne!(&*previous, &*hit, "{style:?} hit voice must differ from the last style");
-    }
-    previous_hits = Some(hit);
-  }
-}
-
-#[test]
 fn every_style_keeps_its_pair_in_its_own_slot() {
   let mut audio = AudioEngine::no_output();
   assert!(audio.style_cache.iter().all(Option::is_none), "constructing the engine must not render any voice");

@@ -234,19 +234,29 @@ pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<[f32]> {
 }
 
 /// Probe, decode, analyze and prepare playback samples in one blocking call.
+///
+/// The independent stages run concurrently: the content hash and the first
+/// video frame are prepared while ffprobe and ffmpeg read the container, so a
+/// load is bounded by the slowest stage instead of their sum. Spectral analysis
+/// keeps its own worker pool. Scoped threads borrow `path` and the scope joins
+/// them on every path, including a probe or decode error, so no worker outlives
+/// the load.
 pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: bool) -> Result<Box<LoadedMedia>, String> {
   progress(0.01, "计算文件哈希…");
-  let hash = crate::song::hash_file(path)?;
-  progress(0.02, "读取媒体信息…");
-  let info = probe(path)?;
-  let first_frame = if info.has_video && info.width > 0 && info.height > 0 {
-    progress(0.05, "读取视频首帧…");
-    preload_first_frame(path, VideoSize::new(info.width, info.height), hardware_decode)
-  } else {
-    None
-  };
-  progress(0.1, "解码音频…");
-  let samples = decode_audio(path, info.audio_channels)?;
+  let (hash, info, samples, first_frame) = std::thread::scope(|scope| -> Result<_, String> {
+    let hash = scope.spawn(|| crate::song::hash_file(path));
+    progress(0.02, "读取媒体信息…");
+    let info = probe(path)?;
+    let frame = (info.has_video && info.width > 0 && info.height > 0).then(|| {
+      let size = VideoSize::new(info.width, info.height);
+      scope.spawn(move || preload_first_frame(path, size, hardware_decode))
+    });
+    progress(0.06, if info.has_video { "解码音频与视频首帧…" } else { "解码音频…" });
+    let samples = decode_audio(path, info.audio_channels)?;
+    let first_frame = frame.and_then(|handle| handle.join().ok()).flatten();
+    let hash = hash.join().map_err(|_| "计算文件哈希线程异常结束".to_string())??;
+    Ok((hash, info, samples, first_frame))
+  })?;
   progress(0.2, "分析频谱…");
   let mut analysis_progress = |p: f32| progress(0.2 + p * 0.7, "分析频谱…");
   let analysis = analyze_with_progress(&samples, info.audio_channels, DECODE_RATE, &mut analysis_progress);

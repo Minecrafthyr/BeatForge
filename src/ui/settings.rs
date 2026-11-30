@@ -48,7 +48,7 @@ pub fn settings_ui(
       ui.horizontal(|ui| {
         ui.label(egui::RichText::new("选项").size(22.0).strong().color(ACCENT));
         ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED))
-          .on_hover_text("每个选项旁的小标签显示它的继承来源（默认设置 / 默认谱面 / 谱面设置 / 手动设置）；点击标签即可切换。分析、外观、音符列与命中反馈已移到“外观与预览”，谱面设置与游玩历史已移到“谱面信息”。");
+          .on_hover_text("每个选项旁的小标签显示它的继承来源（默认设置 / 默认谱面 / 谱面设置 / 手动设置）；点击标签即可切换。分析、外观、音符列与命中反馈已移到“外观与预览”，谱面设置与游玩历史已移到“曲目信息”。");
         if from_pause {
           ui.label(egui::RichText::new("暂停中 · 倍速不可用").size(11.0).color(MUTED));
         } else {

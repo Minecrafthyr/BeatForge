@@ -162,7 +162,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   let modal = egui::Modal::new(egui::Id::new("beatforge-recent")).frame(modal_frame(&data.appearance)).show(ctx, |ui| {
     ui.set_width(720.0);
     ui.horizontal(|ui| {
-      ui.label(egui::RichText::new("切换谱面").size(22.0).strong().color(ACCENT));
+      ui.label(egui::RichText::new("切换曲目").size(22.0).strong().color(ACCENT));
       ui.label(egui::RichText::new("按最近打开时间排序；选择一条记录即可切换曲目。").size(11.5).color(MUTED));
       ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui.button("关闭").clicked() {

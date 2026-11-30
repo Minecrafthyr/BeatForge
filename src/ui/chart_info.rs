@@ -46,7 +46,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
     |ui| {
       ui.set_min_height(650.0);
       ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("谱面信息").size(22.0).strong().color(ACCENT));
+        ui.label(egui::RichText::new("曲目信息").size(22.0).strong().color(ACCENT));
         ui.label(egui::RichText::new("ⓘ").size(13.0).color(MUTED)).on_hover_text("这里保存每首曲目的谱面设置并查看游玩历史；默认谱面不会写入列表。");
         ui.label(egui::RichText::new("Esc 返回").size(11.0).color(MUTED));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -106,14 +106,14 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
             let response = ui.add_enabled(current && data.chart_index.is_some(), egui::Button::new("删除当前"));
             explain(&response, &TIP_CHART_LIST);
             delete_chart = data.chart_index.filter(|_| current && response.clicked());
-            let response = ui.button("切换谱面…");
+            let response = ui.button("切换曲目…");
             explain(&response, &TIP_RECENT);
             if response.clicked() {
               open_songs_panel(&mut recent, &data);
             }
           });
           if has_song && !current {
-            ui.hint("这条谱面记录不属于正在游玩的曲目；先在“切换谱面”中打开它，才能载入或保存谱面设置。");
+            ui.hint("这条谱面记录不属于正在游玩的曲目；先在“切换曲目”中打开它，才能载入或保存谱面设置。");
           }
         });
         if panel.song.charts.is_empty() && has_song {

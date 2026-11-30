@@ -19,7 +19,7 @@ pub(super) const TIP_LENIENCY_MULT: Tip = Tip::new("宽容度倍率", "对完美
 pub(super) const TIP_NOTE_SPEED_MULT: Tip = Tip::new("音符流速倍率", "只改变视觉下落速度，不改变判定时间。", "1.00");
 pub(super) const TIP_NOTE_SIZE: Tip = Tip::new("音符大小倍率", "统一缩放全部音符贴图与长按圆柱。", "1.00");
 pub(super) const TIP_MEDIA: Tip = Tip::new("媒体", "拖入音频或视频文件，或浏览选择；内置演示会合成一段可玩的示例曲目。", "内置演示");
-pub(super) const TIP_RECENT: Tip = Tip::new("切换谱面", "列出最近打开过的曲目及其谱面记录，可切换回之前的曲目。每行可打开、查看详情或删除谱面资料；文件路径在谱面信息页修改。文件不存在时会报错且不改变当前曲目，文件内容变化时会新增一条记录。", "空");
+pub(super) const TIP_RECENT: Tip = Tip::new("切换曲目", "列出最近打开过的曲目及其谱面记录，可切换回之前的曲目。每行可打开、查看详情或删除谱面资料；文件路径在曲目信息页修改。文件不存在时会报错且不改变当前曲目，文件内容变化时会新增一条记录。", "空");
 pub(super) const TIP_NOTES: Tip = Tip::new("音符类型", "经过 = 按住或刚按过即可，无需专门按下 · 打击 = 按下 · 长按 = 按住到尾。", "—");
 pub(super) const TIP_HIT_OFFSET: Tip = Tip::new("命中偏移", "只平移判定时刻，不移动音符；正值判定更晚，适合声音比画面慢。结算的平均偏移可用来校准这个值。", "0 ms");
 pub(super) const TIP_VOLUME: Tip = Tip::new("音量", "歌曲整体音量倍率；0 为静音，2.0 为两倍。修改会立即应用到当前歌曲，并与命中音效音量相乘。", "1.00");
@@ -55,11 +55,11 @@ pub(super) const TIP_FPS_LIMIT: Tip = Tip::new("帧率上限", "每秒渲染的�
 pub(super) const TIP_HARDWARE_DECODE: Tip = Tip::new("硬件解码", "使用GPU硬解加速视频渲染。", "开");
 pub(super) const TIP_RESET: Tip = Tip::new("重置所有选项", "恢复分析、外观、玩法、判定、音符列与键位关联的全部默认值；会再确认一次。谱面设置与游玩历史不会删除。", "—");
 pub(super) const TIP_CHART_NAME: Tip = Tip::new("谱面设置名称", "保存或覆盖谱面设置时使用的名称；新建时按索引默认命名为“谱面设置 N”，可随意修改。", "谱面设置 1");
-pub(super) const TIP_SONG_NAME: Tip = Tip::new("谱面名称", "曲目本身的显示名称，独立于文件名与路径；用于开始界面、切换谱面列表与游玩 HUD。", "媒体标题");
-pub(super) const TIP_CHART_PATH: Tip = Tip::new("文件路径", "该谱面记录的媒体文件路径，可手动修改；切换谱面中的“打开”会使用修改后的路径。", "媒体文件路径");
+pub(super) const TIP_SONG_NAME: Tip = Tip::new("谱面名称", "曲目本身的显示名称，独立于文件名与路径；用于开始界面、切换曲目列表与游玩 HUD。", "媒体标题");
+pub(super) const TIP_CHART_PATH: Tip = Tip::new("文件路径", "该谱面记录的媒体文件路径，可手动修改；切换曲目中的“打开”会使用修改后的路径。", "媒体文件路径");
 pub(super) const TIP_CHART_LIST: Tip =
   Tip::new("谱面设置", "保存当前的分析（难度、声道、频段）与音符列（样式、列颜色、音符类型颜色、键位）配置；默认谱面不会写入列表，列表为空即表示只使用默认谱面。谱面设置未包含的选项切换到该来源时会回退到默认谱面。名称可随时修改。", "默认谱面");
-pub(super) const TIP_CHART_INFO: Tip = Tip::new("谱面信息", "查看一曲的谱面名称、文件路径、已保存谱面设置与游玩历史；默认谱面不会写入列表。", "—");
+pub(super) const TIP_CHART_INFO: Tip = Tip::new("曲目信息", "查看一曲的谱面名称、文件路径、已保存谱面设置与游玩历史；默认谱面不会写入列表。", "—");
 pub(super) const TIP_HISTORY: Tip = Tip::new("游玩历史", "每次结算都会记录在这里，按时间倒序显示等级、分数、准确率与判定分布；自动演示不计入。", "空");
 pub(super) const TIP_CLEAR_HISTORY: Tip = Tip::new("清除历史记录", "删除这首曲目的全部游玩记录，最佳成绩与统计随之清空；会再确认一次。谱面设置与媒体文件不会删除。", "—");
 pub(super) const TIP_CONTINUE: Tip = Tip::new("继续", "继续后会先倒计时，期间时钟与音频保持暂停。", "—");

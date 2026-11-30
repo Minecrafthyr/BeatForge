@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
+use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rodio::cpal::BufferSize;
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
@@ -524,7 +525,7 @@ pub fn balance_gain(stereo: &[f32]) -> f32 {
   let mut levels: Vec<f32> = stereo
     .as_chunks::<FRAME_LEN>()
     .0
-    .iter()
+    .par_iter()
     .filter_map(|frame| {
       let rms = (frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32).sqrt();
       (rms > 1e-4).then_some(rms)

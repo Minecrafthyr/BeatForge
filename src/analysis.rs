@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
+use realfft::num_complex::Complex;
+use realfft::{RealFftPlanner, RealToComplex};
 
 pub const FFT_SIZE: usize = 2048;
 pub const HOP: usize = 512;
@@ -126,10 +126,10 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   let bins = band_bins(&bands, sample_rate);
   let window: [f32; FFT_SIZE] = std::array::from_fn(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos());
 
-  let mut planner = FftPlanner::new();
+  let mut planner = RealFftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
   let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands { energy: vec![0.0; frames * BANDS], flux: vec![0.0; frames * BANDS], centroid_hz: vec![0.0; frames], rms: vec![0.0; frames] }).collect();
-  analyze_spectra(&fft, samples, channels, frames, &window, &bands, &bins, &mut spectra, progress);
+  analyze_spectra(fft, samples, channels, frames, &window, &bands, &bins, &mut spectra, progress);
 
   for out in &mut spectra {
     normalize(out, frames);
@@ -160,7 +160,7 @@ struct ChunkJob<'a> {
 
 /// Number of frame/channel units to run concurrently. One core is kept free for
 /// the UI, audio device and any background programs; the FFT plan itself is
-/// shared because `rustfft::Fft` is `Sync`.
+/// shared because `realfft::RealToComplex` is `Sync`.
 fn worker_budget(total_units: usize) -> usize {
   let available = std::thread::available_parallelism().map_or(1, |threads| threads.get().saturating_sub(1)).clamp(1, MAX_WORKERS);
   available.min(total_units.div_ceil(MIN_PARALLEL_FRAMES).max(1))
@@ -170,7 +170,7 @@ fn worker_budget(total_units: usize) -> usize {
 /// concurrently, writing disjoint slices so no locking is needed. A single
 /// worker (short tracks, or a machine with only one usable core) runs the
 /// chunks in order and reports progress per frame.
-fn analyze_spectra(fft: &Arc<dyn Fft<f32>>, samples: &[f32], channels: usize, frames: usize, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], spectra: &mut [ChannelBands], progress: &mut dyn FnMut(f32)) {
+fn analyze_spectra(fft: Arc<dyn RealToComplex<f32>>, samples: &[f32], channels: usize, frames: usize, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], spectra: &mut [ChannelBands], progress: &mut dyn FnMut(f32)) {
   if frames == 0 || channels == 0 {
     return;
   }
@@ -219,7 +219,7 @@ fn analyze_spectra(fft: &Arc<dyn Fft<f32>>, samples: &[f32], channels: usize, fr
   std::thread::scope(|scope| {
     let mut handles = Vec::with_capacity(batches.len());
     for batch in batches {
-      let fft = Arc::clone(fft);
+      let fft = fft.clone();
       let done = &done;
       handles.push(scope.spawn(move || {
         for job in batch {
@@ -243,30 +243,32 @@ fn analyze_spectra(fft: &Arc<dyn Fft<f32>>, samples: &[f32], channels: usize, fr
 }
 
 /// Analyses one chunk for one channel. The FFT plan is shared, while the
-/// working buffer and RustFFT's scratch space are allocated once per chunk:
-/// `Fft::process` would allocate a full-size scratch buffer for every single
-/// frame.
+/// working buffer and scratch space are allocated once per chunk, so the
+/// allocating `process` is never used per frame. A real-input transform runs an
+/// N/2-point complex FFT plus a split step and keeps only N/2+1 bins, so it does
+/// less work and touches less memory than the same-size complex transform.
 #[allow(clippy::too_many_arguments)]
-fn analyze_chunk(fft: &dyn Fft<f32>, samples: &[f32], channels: usize, job: ChunkJob<'_>, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], done: &AtomicUsize, mut report: impl FnMut(usize)) {
+fn analyze_chunk(fft: &dyn RealToComplex<f32>, samples: &[f32], channels: usize, job: ChunkJob<'_>, window: &[f32; FFT_SIZE], bands: &[BandInfo], bins: &[(usize, usize)], done: &AtomicUsize, mut report: impl FnMut(usize)) {
   let ChunkJob { channel, first_frame, energy, centroid_hz, rms } = job;
-  let mut buffer = [Complex::default(); FFT_SIZE];
-  let mut scratch = vec![Complex::default(); fft.get_inplace_scratch_len()];
+  let mut buffer = [0.0f32; FFT_SIZE];
+  let mut spectrum = [Complex::default(); FFT_SIZE / 2 + 1];
+  let mut scratch = vec![Complex::default(); fft.get_scratch_len()];
   for local in 0..rms.len() {
     let start = (first_frame + local) * HOP;
     let mut sum_sq = 0.0;
     for (i, slot) in buffer.iter_mut().enumerate() {
       let sample = samples[(start + i) * channels + channel];
       sum_sq += sample * sample;
-      *slot = Complex::new(sample * window[i], 0.0);
+      *slot = sample * window[i];
     }
-    fft.process_with_scratch(&mut buffer, &mut scratch);
+    fft.process_with_scratch(&mut buffer, &mut spectrum, &mut scratch).expect("analysis FFT buffers have the planned lengths");
     rms[local] = (sum_sq / FFT_SIZE as f32).sqrt();
 
     let mut weighted = 0.0;
     let mut weight = 0.0;
-    let energy = &mut energy[local * BANDS..local * BANDS + BANDS];
+    let energy = &mut energy[local * BANDS..(local + 1) * BANDS];
     for (band, (lo, hi)) in bins.iter().enumerate() {
-      let power: f32 = buffer[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
+      let power: f32 = spectrum[*lo..*hi].iter().map(|bin| bin.norm_sqr()).sum();
       let amplitude = (power / (hi - lo) as f32).sqrt() / (FFT_SIZE as f32 * 0.5);
       energy[band] = amplitude.mul_add(8.0, 1.0).ln();
       weighted += amplitude * bands[band].center_hz;
@@ -301,9 +303,7 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
   for b in 0..BANDS {
     let reference = percentile(energy.as_chunks_mut::<BANDS>().0.iter().map(|f| f[b]), 0.98);
     if reference > 1e-4 {
-      for frame in energy.as_chunks_mut::<BANDS>().0 {
-        frame[b] = (frame[b] / reference).clamp(0.0, 1.0);
-      }
+      energy.as_chunks_mut::<BANDS>().0.iter_mut().for_each(|frame| frame[b] = (frame[b] / reference).clamp(0.0, 1.0));
     }
   }
   let flux = &mut flux[..n];
@@ -314,9 +314,7 @@ fn normalize(out: &mut ChannelBands, frames: usize) {
   }
   let reference = percentile(flux.iter().copied(), 0.99);
   if reference > 1e-5 {
-    for v in flux.iter_mut() {
-      *v = (*v / reference).clamp(0.0, 1.0);
-    }
+    flux.iter_mut().for_each(|v| *v = (*v / reference).clamp(0.0, 1.0));
   } else {
     flux.fill(0.0);
   }
