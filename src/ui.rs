@@ -21,13 +21,13 @@ pub use result::{recent_ui, result_ui};
 pub use settings::settings_ui;
 use style::setup_egui_style;
 
-use crate::app::{ChartInfoPanel, PreviewPanel, RecentPanel, Screen, SettingsPanel};
+use crate::app::{ChartInfoPanel, PreviewPanel, Screen, SettingsPanel, SongsPanel};
 
 pub fn register(app: &mut App) {
   app.init_resource::<SettingsPanel>();
   app.init_resource::<ChartInfoPanel>();
   app.init_resource::<PreviewPanel>();
-  app.init_resource::<RecentPanel>();
+  app.init_resource::<SongsPanel>();
   app.add_systems(EguiPrimaryContextPass, setup_egui_style);
   app.add_systems(EguiPrimaryContextPass, menu_ui.run_if(in_state(Screen::Menu)).run_if(crate::app::window_visible));
   app.add_systems(EguiPrimaryContextPass, settings_ui.run_if(crate::app::window_visible));

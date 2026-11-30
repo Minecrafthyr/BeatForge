@@ -43,7 +43,7 @@ pub enum FpsLimit {
 
 impl FpsLimit {
   pub const OPTIONS: [(Self, &'static str); 8] =
-    [(Self::Vsync, "垂直同步"), (Self::Unlimited, "不限制"), (Self::Cap30, "30 FPS"), (Self::Cap60, "60 FPS"), (Self::Cap90, "90 FPS"), (Self::Cap120, "120 FPS"), (Self::Cap144, "144 FPS"), (Self::Cap240, "240 FPS")];
+    [(Self::Vsync, "垂直同步"), (Self::Cap30, "30 FPS"), (Self::Cap60, "60 FPS"), (Self::Cap90, "90 FPS"), (Self::Cap120, "120 FPS"), (Self::Cap144, "144 FPS"), (Self::Cap240, "240 FPS"), (Self::Unlimited, "不限制")];
 
   /// Target frame rate, or `None` for vsync / unlimited.
   pub fn cap(self) -> Option<u32> {
@@ -196,6 +196,7 @@ pub struct Appearance {
   pub show_hit_names: bool = true,
   pub show_fps: bool = false,
   pub fps_limit: FpsLimit = FpsLimit::Vsync,
+  pub hardware_decode: bool = true,
   /// Background image / GIF / video path. Defaults to the bundled image; an
   /// empty string means no background (fully transparent).
   pub background_path: String,

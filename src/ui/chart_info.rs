@@ -6,7 +6,7 @@ use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::*;
-use crate::app::{AppData, ChartInfoPanel, RecentPanel};
+use crate::app::{AppData, ChartInfoPanel, SongsPanel};
 use crate::song::{next_chart_name, save_song_data};
 
 fn close_chart_info(data: &mut AppData, panel: &mut ChartInfoPanel) {
@@ -16,7 +16,7 @@ fn close_chart_info(data: &mut AppData, panel: &mut ChartInfoPanel) {
   }
 }
 
-pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<ChartInfoPanel>, mut recent: ResMut<RecentPanel>, windows: Query<&Window, With<PrimaryWindow>>) {
+pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<ChartInfoPanel>, mut recent: ResMut<SongsPanel>, windows: Query<&Window, With<PrimaryWindow>>) {
   if !panel.open {
     return;
   }
@@ -26,8 +26,8 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
 
   let target = panel.target;
   let current = target.is_some() && target == data.song_hash;
-  let has_path = target.is_some_and(|hash| data.recent.iter().any(|entry| entry.hash == hash));
-  let fallback_name = if current { data.song_name().to_owned() } else { target.and_then(|hash| data.recent.iter().find(|entry| entry.hash == hash)).map_or_else(|| "未命名".to_owned(), |entry| entry.title.clone()) };
+  let has_path = target.is_some_and(|hash| data.songs.iter().any(|entry| entry.hash == hash));
+  let fallback_name = if current { data.song_name().to_owned() } else { target.and_then(|hash| data.songs.iter().find(|entry| entry.hash == hash)).map_or_else(|| "未命名".to_owned(), |entry| entry.title.clone()) };
   let mut close = false;
   let mut load_chart = None;
   let mut delete_chart = None;
@@ -41,7 +41,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
   let mut cancel_clear = false;
   let mut first = true;
 
-  egui::Window::new("beatforge-chart-info").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(760.0, 650.0)).frame(panel_frame(&data.appearance)).show(
+  egui::Window::new("beatforge-chart-info").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(1024.0, 768.0)).frame(panel_frame(&data.appearance)).show(
     ctx,
     |ui| {
       ui.set_min_height(650.0);
@@ -109,7 +109,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
             let response = ui.button("切换谱面…");
             explain(&response, &TIP_RECENT);
             if response.clicked() {
-              open_recent_panel(&mut recent, &data);
+              open_songs_panel(&mut recent, &data);
             }
           });
           if has_song && !current {
@@ -200,7 +200,7 @@ pub fn chart_info_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut 
       data.rename_song(&name);
     } else if let Some(hash) = target {
       let display = panel.song.display_name(&fallback_name).to_owned();
-      if let Some(entry) = data.recent.iter_mut().find(|entry| entry.hash == hash) {
+      if let Some(entry) = data.songs.iter_mut().find(|entry| entry.hash == hash) {
         entry.title = display;
       }
       match save_song_data(hash, &panel.song) {

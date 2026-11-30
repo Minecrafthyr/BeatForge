@@ -41,7 +41,7 @@ pub fn settings_ui(
   let mut reset_requested = false;
   let mut first = true;
 
-  egui::Window::new("beatforge-detail").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(760.0, 650.0)).frame(panel_frame(&data.appearance)).show(
+  egui::Window::new("beatforge-detail").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(1024.0, 768.0)).frame(panel_frame(&data.appearance)).show(
     ctx,
     |ui| {
       ui.set_min_height(650.0);

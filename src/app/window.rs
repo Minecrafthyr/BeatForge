@@ -107,7 +107,7 @@ pub struct ConfigSync {
 pub fn settings_need_sync(data: Res<AppData>, sync: Res<ConfigSync>) -> bool { data.is_changed() || sync.debounce > 0.0 }
 
 pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<ConfigSync>) {
-  let unchanged = sync.saved.as_ref().is_some_and(|saved| saved.params == data.params && saved.appearance == data.appearance && saved.recent == data.recent);
+  let unchanged = sync.saved.as_ref().is_some_and(|saved| saved.params == data.params && saved.appearance == data.appearance && saved.songs == data.songs);
   if unchanged {
     sync.debounce = 0.0;
     return;
@@ -119,10 +119,10 @@ pub fn persist_settings(time: Res<Time>, data: Res<AppData>, mut sync: ResMut<Co
   if sync.debounce > 0.0 {
     return;
   }
-  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, recent: &data.recent };
+  let settings = crate::config::SettingsRef { version: crate::config::SETTINGS_VERSION, params: &data.params, appearance: &data.appearance, songs: &data.songs };
   match crate::config::save_settings(&settings) {
   Ok(()) => {
-    sync.saved = Some(crate::config::Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone(), recent: data.recent.clone() });
+    sync.saved = Some(crate::config::Settings { version: crate::config::SETTINGS_VERSION, params: data.params.clone(), appearance: data.appearance.clone(), songs: data.songs.clone() });
     sync.error = None;
   }
   Err(error) => sync.error = Some(error),

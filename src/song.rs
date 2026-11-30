@@ -308,7 +308,7 @@ impl AppData {
     }
     let title = self.song_name().to_owned();
     let opened_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs());
-    let notice = crate::config::record_recent(&mut self.recent, path.to_string_lossy().into_owned(), hash, title, opened_at);
+    let notice = crate::config::record_recent(&mut self.songs, path.to_string_lossy().into_owned(), hash, title, opened_at);
     if let Some(notice) = notice {
       self.recent_notice = Some(notice);
     }
@@ -476,15 +476,15 @@ mod tests {
     let mut data = AppData::new(&crate::app::StartOptions::default());
     data.song_hash = Some(hash);
     data.song = read_song(&path);
-    data.recent.clear();
-    data.recent.push(crate::config::RecentSong { path: "/tmp/rename-delete.flac".into(), hash, title: "原名称".into(), opened_at: 1 });
+    data.songs.clear();
+    data.songs.push(crate::config::RecentSong { path: "/tmp/rename-delete.flac".into(), hash, title: "原名称".into(), opened_at: 1 });
 
     data.rename_song("新名称");
-    assert_eq!(data.recent[0].title, "新名称");
+    assert_eq!(data.songs[0].title, "新名称");
     assert_eq!(read_song(&path).name, "新名称");
 
     data.delete_recent_chart(0).unwrap();
-    assert!(data.recent.is_empty());
+    assert!(data.songs.is_empty());
     assert_eq!(data.song_hash, None);
     assert!(!path.exists());
   }

@@ -8,12 +8,12 @@ use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
 use super::widgets::*;
-use crate::app::{AppData, ChartInfoPanel, FilePicker, PreviewPanel, RecentPanel, Screen, SettingsPanel};
+use crate::app::{AppData, ChartInfoPanel, FilePicker, PreviewPanel, Screen, SettingsPanel, SongsPanel};
 use crate::difficulty;
 use crate::tuning::Field;
 
 pub fn menu_ui(
-  mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, mut recent: ResMut<RecentPanel>,
+  mut contexts: EguiContexts, mut data: ResMut<AppData>, picker: Res<FilePicker>, mut next: ResMut<NextState<Screen>>, mut settings: ResMut<SettingsPanel>, mut preview: ResMut<PreviewPanel>, mut recent: ResMut<SongsPanel>,
   mut chart_info: ResMut<ChartInfoPanel>, windows: Query<&Window, With<PrimaryWindow>>, config: Option<Res<crate::app::ConfigSync>>,
 ) {
   if settings.open || preview.open || chart_info.open {
@@ -26,7 +26,7 @@ pub fn menu_ui(
   let song_name = data.song_name().to_owned();
   let mut regenerate = false;
 
-  egui::Window::new("beatforge-menu").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(980.0, 724.0)).frame(panel_frame(&data.appearance)).show(
+  egui::Window::new("beatforge-menu").title_bar(false).resizable(false).collapsible(false).movable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(1024.0, 768.0)).frame(panel_frame(&data.appearance)).show(
     ctx,
     |ui| {
       ui.spacing_mut().item_spacing.y = 5.0;
@@ -96,12 +96,12 @@ pub fn menu_ui(
               let recent_button = ui.button("切换谱面…");
               explain(&recent_button, &TIP_RECENT);
               if recent_button.clicked() {
-                open_recent_panel(&mut recent, data);
+                open_songs_panel(&mut recent, data);
               }
               let chart_info_button = ui.button("谱面信息…");
               explain(&chart_info_button, &TIP_CHART_INFO);
               if chart_info_button.clicked() {
-                open_chart_info(&mut chart_info, data, data.song_hash);
+                open_songs_info(&mut chart_info, data, data.song_hash);
               }
             });
             ui.add_space(4.0);

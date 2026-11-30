@@ -1,21 +1,18 @@
-use crate::app::{AppData, ChartInfoPanel, PreviewPanel, RecentPanel};
+use crate::app::{AppData, ChartInfoPanel, PreviewPanel, SongsPanel};
 
-pub(super) fn open_recent_panel(panel: &mut RecentPanel, data: &AppData) {
+pub(super) fn open_songs_panel(panel: &mut SongsPanel, data: &AppData) {
   panel.open = true;
   panel.error = None;
   panel.confirm_delete = None;
-  panel.selected = (!data.recent.is_empty()).then_some(0);
+  panel.selected = (!data.songs.is_empty()).then_some(0);
   panel.selected_song = None;
 }
 
-/// Opens the chart info page for `target`, copying its data into the panel.
-/// A target that is not the loaded song can still be viewed and edited, but
-/// applying its presets is disabled until it is opened.
-pub(super) fn open_chart_info(panel: &mut ChartInfoPanel, data: &AppData, target: Option<u64>) {
+pub(super) fn open_songs_info(panel: &mut ChartInfoPanel, data: &AppData, target: Option<u64>) {
   panel.open = true;
   panel.target = target;
   panel.confirm_clear_history = false;
-  let entry = target.and_then(|hash| data.recent.iter().find(|entry| entry.hash == hash));
+  let entry = target.and_then(|hash| data.songs.iter().find(|entry| entry.hash == hash));
   panel.path_input = entry.map_or_else(String::new, |entry| entry.path.clone());
   let current = target.is_some() && target == data.song_hash;
   panel.song = if current { data.song.clone() } else { target.map(crate::song::load_song).unwrap_or_default() };

@@ -125,9 +125,10 @@ pub fn hardware_decoding() -> bool { vaapi_device().is_some() }
 /// Decodes the first frame of `path` at a capped size while the media loads.
 /// Gameplay can then upload it immediately when it starts, so entering the
 /// scene never waits for a decoder process to deliver its first picture.
-pub fn preload_first_frame(path: &Path, source: VideoSize) -> Option<VideoFrame> {
+pub fn preload_first_frame(path: &Path, source: VideoSize, hardware_decode: bool) -> Option<VideoFrame> {
   let size = source.decode(Some(PREWARM_EDGE));
-  if vaapi_device().is_some()
+  if hardware_decode
+    && hardware_decoding()
     && let frame @ Some(_) = first_frame(path, size, true)
   {
     return frame;

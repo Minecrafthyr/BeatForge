@@ -190,7 +190,7 @@ fn the_preloaded_first_frame_matches_the_source_aspect_ratio() {
   let generated = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=1", "-c:v", "libx264"]).arg(&path).status().expect("ffmpeg available");
   assert!(generated.success(), "could not build the test clip");
 
-  let frame = preload_first_frame(&path, VideoSize::new(320, 180)).expect("the first frame decodes");
+  let frame = preload_first_frame(&path, VideoSize::new(320, 180), true).expect("the first frame decodes");
   assert_eq!(frame.size, VideoSize { width: 320, height: 180 });
   assert_eq!(frame.data.len(), frame.size.bytes());
   assert_eq!(dominant_color(&frame.data, frame.size), 'r');
@@ -206,7 +206,7 @@ fn a_preloaded_frame_is_visible_on_entry() {
   let path = std::env::temp_dir().join(format!("beatforge-entry-{}.mp4", std::process::id()));
   let generated = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=1", "-c:v", "libx264"]).arg(&path).status().expect("ffmpeg available");
   assert!(generated.success(), "could not build the test clip");
-  let frame = preload_first_frame(&path, VideoSize::new(320, 180)).expect("the first frame decodes");
+  let frame = preload_first_frame(&path, VideoSize::new(320, 180), true).expect("the first frame decodes");
   let expected_size = frame.size;
 
   let start_path = path.clone();

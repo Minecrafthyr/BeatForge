@@ -223,6 +223,15 @@ impl UiExt for egui::Ui {
         }
       }
     });
+    ui.horizontal_wrapped(|ui| {
+      ui.source_chip(data, Field::HardwareDecode);
+      let response = ui.checkbox(&mut data.params.hardware_decode, "硬件解码");
+      explain(&response, &TIP_HARDWARE_DECODE);
+      if response.changed() {
+        data.mark_manual(Field::HardwareDecode);
+        dirty = true;
+      }
+    });
     if let Some(fps) = fps {
       ui.hint(format!("当前 {:.0} FPS", fps.smoothed));
     }

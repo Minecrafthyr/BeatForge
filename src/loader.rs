@@ -234,14 +234,14 @@ pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<[f32]> {
 }
 
 /// Probe, decode, analyze and prepare playback samples in one blocking call.
-pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str)) -> Result<Box<LoadedMedia>, String> {
+pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: bool) -> Result<Box<LoadedMedia>, String> {
   progress(0.01, "计算文件哈希…");
   let hash = crate::song::hash_file(path)?;
   progress(0.02, "读取媒体信息…");
   let info = probe(path)?;
   let first_frame = if info.has_video && info.width > 0 && info.height > 0 {
     progress(0.05, "读取视频首帧…");
-    preload_first_frame(path, VideoSize::new(info.width, info.height))
+    preload_first_frame(path, VideoSize::new(info.width, info.height), hardware_decode)
   } else {
     None
   };

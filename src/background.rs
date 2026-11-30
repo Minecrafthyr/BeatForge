@@ -173,7 +173,7 @@ impl CustomBackground {
     }
   }
 
-  fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf, max_edge: Option<u32>) {
+  fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf, max_edge: Option<u32>, hardware: bool) {
     // Probe before opening the pipe so the texture matches the source's
     // displayed dimensions and aspect ratio. Images, GIFs and videos all work;
     // only sources beyond the decode budget are scaled down.
@@ -183,7 +183,7 @@ impl CustomBackground {
     let kind = if is_still_image(&extension) { SourceKind::Still } else { SourceKind::Loop };
     // Animated GIFs are a software codec; trying the GPU first would only add
     // a failed decoder start to every wallpaper load.
-    let hardware = kind == SourceKind::Loop && extension != "gif" && hardware_decoding();
+    let hardware = kind == SourceKind::Loop && extension != "gif" && hardware && hardware_decoding();
     let Some(pipe) = FramePipe::spawn(&path, 0.0, size, kind, hardware) else {
       self.message = Some(format!("无法打开背景：{}", path.display()));
       return;
@@ -298,7 +298,7 @@ pub fn update_custom_background(
     custom.stop(&mut commands);
     custom.requested = wanted.map(|path| BackgroundRequest { path: PathBuf::from(path), max_edge });
     if let Some(request) = custom.requested.clone() {
-      custom.start(&mut commands, &mut images, request.path, request.max_edge);
+      custom.start(&mut commands, &mut images, request.path, request.max_edge, data.params.hardware_decode);
     }
   }
   let area = camera_area(&projections);

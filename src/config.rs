@@ -298,6 +298,7 @@ pub struct Params {
   /// Built by [`Default`]; the preset bands are not const.
   pub gain_bands: Vec<BandGain>,
   pub gate_bands: Vec<BandGate>,
+  pub hardware_decode: bool = true,
 }
 
 impl Default for Params {
@@ -441,7 +442,7 @@ pub struct Settings {
   pub appearance: Appearance,
   /// Previously opened media files, newest first. Older settings files simply
   /// start with an empty list.
-  pub recent: Vec<RecentSong>,
+  pub songs: Vec<RecentSong>,
 }
 
 /// Borrowed view of [`Settings`], so the auto-save path can serialize the live
@@ -451,7 +452,7 @@ pub struct SettingsRef<'a> {
   pub version: u32,
   pub params: &'a Params,
   pub appearance: &'a Appearance,
-  pub recent: &'a [RecentSong],
+  pub songs: &'a [RecentSong],
 }
 
 /// Location of the persisted settings.
@@ -580,7 +581,7 @@ mod tests {
     assert_eq!(p.hit_offset(), 0.2);
     p.hit_offset_ms = -9_000.0;
     assert_eq!(p.hit_offset(), -0.2);
-    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: vec![] }).unwrap();
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), songs: vec![] }).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert_eq!(decoded.params.hit_offset_ms, -9_000.0);
   }
@@ -690,7 +691,7 @@ mod tests {
     p.loop_song = true;
     p.restart_threshold = RestartThreshold::Good;
     p.background_pause = false;
-    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), recent: vec![] }).unwrap();
+    let text = serde_json::to_string(&Settings { version: SETTINGS_VERSION, params: p, appearance: Appearance::default(), songs: vec![] }).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
     assert!(decoded.params.loop_song);
     assert_eq!(decoded.params.restart_threshold, RestartThreshold::Good);
@@ -825,16 +826,16 @@ mod tests {
     assert_eq!(decoded.params.difficulty, 7);
     assert!(!decoded.params.gain_bands.is_empty());
     assert_eq!(decoded.appearance.effect_style, crate::app::HitEffect::Glow);
-    assert!(decoded.recent.is_empty());
+    assert!(decoded.songs.is_empty());
   }
 
   #[test]
   fn recent_songs_round_trip_through_settings() {
     let mut settings = Settings::default();
-    settings.recent.push(RecentSong { path: "/music/a.flac".into(), hash: 42, title: "A".into(), opened_at: 1_700_000_000 });
+    settings.songs.push(RecentSong { path: "/music/a.flac".into(), hash: 42, title: "A".into(), opened_at: 1_700_000_000 });
     let text = serde_json::to_string(&settings).unwrap();
     let decoded: Settings = serde_json::from_str(&text).unwrap();
-    assert_eq!(decoded.recent, settings.recent);
+    assert_eq!(decoded.songs, settings.songs);
   }
 
   #[test]

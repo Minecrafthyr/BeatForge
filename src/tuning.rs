@@ -144,6 +144,7 @@ snapshot_fields! {
   ShowHitNames => appearance.show_hit_names,
   ShowFps => appearance.show_fps,
   FpsLimit => appearance.fps_limit,
+  HardwareDecode => appearance.hardware_decode,
   BackgroundPath => appearance.background_path,
   BackgroundFit => appearance.background_fit,
   VideoResolution => appearance.video_resolution,

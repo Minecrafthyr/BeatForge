@@ -90,7 +90,7 @@ pub struct AppData {
   /// Last per-song save failure, shown in the chart info page.
   pub song_error: Option<String>,
   /// Previously opened media files, newest first.
-  pub recent: Vec<RecentSong>,
+  pub songs: Vec<RecentSong>,
   /// Informational message about a changed file hash, shown in the menu and
   /// settings panels.
   pub recent_notice: Option<String>,
@@ -101,7 +101,7 @@ pub struct AppData {
 
 impl AppData {
   pub fn new(options: &StartOptions) -> Self {
-    let crate::config::Settings { params, appearance, recent, .. } = crate::config::load_settings().unwrap_or_default();
+    let crate::config::Settings { params, appearance, songs, .. } = crate::config::load_settings().unwrap_or_default();
     let layers = Layers::new(&params, &appearance);
     let origins = layers.infer_origins(&params, &appearance);
     let mut data = Self {
@@ -122,7 +122,7 @@ impl AppData {
       chart_index: None,
       chart_name_input: "谱面设置 1".into(),
       song_error: None,
-      recent,
+      songs,
       recent_notice: None,
       layers,
       origins,
@@ -175,7 +175,8 @@ impl AppData {
     let name = path.file_name().map_or(Cow::Borrowed("媒体"), |name| name.to_string_lossy());
     self.status.clear();
     _ = write!(self.status, "正在载入 {name}…");
-    self.load = Some(spawn_job("media-load", move |send| load(&path, &mut |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned())))));
+    let hardware = self.params.hardware_decode;
+    self.load = Some(spawn_job("media-load", move |send| load(&path, &mut |p: f32, message: &str| send(LoadMsg::Progress(p, message.to_owned())), hardware)));
   }
 
   /// Starts loading a past chart's stored path. The file is checked first so a
@@ -206,7 +207,7 @@ impl AppData {
     self.song.name = name.to_owned();
     let display = self.song_name().to_owned();
     if let Some(hash) = self.song_hash {
-      if let Some(entry) = self.recent.iter_mut().find(|entry| entry.hash == hash) {
+      if let Some(entry) = self.songs.iter_mut().find(|entry| entry.hash == hash) {
         entry.title = display.clone();
       }
       if self.status.starts_with("已载入：") {
@@ -218,7 +219,7 @@ impl AppData {
 
   /// Edits the stored media path of one recent entry without opening it.
   pub fn set_recent_path(&mut self, hash: u64, path: String) {
-    if let Some(entry) = self.recent.iter_mut().find(|entry| entry.hash == hash) {
+    if let Some(entry) = self.songs.iter_mut().find(|entry| entry.hash == hash) {
       entry.path = path;
     }
   }
@@ -226,8 +227,8 @@ impl AppData {
   /// Removes one past-chart entry. The per-song JSON for its hash is left in
   /// place, so re-opening the same file later restores its presets and history.
   pub fn remove_recent(&mut self, index: usize) {
-    if index < self.recent.len() {
-      self.recent.remove(index);
+    if index < self.songs.len() {
+      self.songs.remove(index);
     }
   }
 
@@ -235,10 +236,10 @@ impl AppData {
   /// in the recent-file list. If the deleted chart is loaded, the in-memory
   /// song data is dropped so later edits do not write it back.
   pub fn delete_recent_chart(&mut self, index: usize) -> Result<(), String> {
-    let Some(entry) = self.recent.get(index) else { return Ok(()) };
+    let Some(entry) = self.songs.get(index) else { return Ok(()) };
     let hash = entry.hash;
     crate::song::delete_song(hash)?;
-    self.recent.remove(index);
+    self.songs.remove(index);
     if self.song_hash == Some(hash) {
       self.song_hash = None;
       self.song = SongData::default();

@@ -62,7 +62,7 @@ pub fn pause_ui(mut contexts: EguiContexts, game: Option<ResMut<Gameplay>>, mut 
   let mut open_settings = false;
   let mut open_preview_page = false;
   let mut leave = false;
-  egui::Window::new("pause").title_bar(false).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(420.0, 330.0)).frame(panel_frame(&game.appearance)).show(ctx, |ui| {
+  egui::Window::new("pause").title_bar(false).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(480.0, 320.0)).frame(panel_frame(&game.appearance)).show(ctx, |ui| {
     ui.vertical_centered(|ui| {
       ui.label(egui::RichText::new("已暂停").size(26.0).strong().color(ACCENT));
       ui.add_space(6.0);

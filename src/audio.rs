@@ -438,11 +438,10 @@ fn render_voice(style: SoundStyle, pass: bool) -> Vec<f32> {
   let sine = |freq: f32, t: f32| (std::f32::consts::TAU * freq * t).sin();
   match (style, pass) {
   (SoundStyle::Crisp, false) => render(0.10, 0.55, move |t| sine(1_180.0, t) * (-t * 55.0).exp() + sine(2_360.0, t) * (-t * 90.0).exp() * 0.35 + (-t * 320.0).exp() * 0.45),
-  // High-passed noise burst shaped like the demo track's eighth-note hats.
   (SoundStyle::Crisp, true) => {
     let mut noise = Noise::new(0x51ed_2701);
     let mut previous = 0.0;
-    render(0.05, 0.30, move |t| {
+    render(0.05, 0.6, move |t| {
       let white = noise.next();
       let high = white - previous * 0.72;
       previous = white;
@@ -454,7 +453,7 @@ fn render_voice(style: SoundStyle, pass: bool) -> Vec<f32> {
   (SoundStyle::Wood, false) => {
     let mut noise = Noise::new(0x7f4a_7c15);
     let mut previous = 0.0;
-    render(0.10, 0.60, move |t| {
+    render(0.10, 0.6, move |t| {
       let white = noise.next();
       let attack = white - previous * 0.6;
       previous = white;
@@ -464,7 +463,7 @@ fn render_voice(style: SoundStyle, pass: bool) -> Vec<f32> {
   (SoundStyle::Wood, true) => {
     let mut noise = Noise::new(0x3c6e_f35f);
     let mut previous = 0.0;
-    render(0.045, 0.30, move |t| {
+    render(0.045, 0.3, move |t| {
       let white = noise.next();
       let attack = white - previous * 0.5;
       previous = white;
@@ -488,9 +487,7 @@ fn render(seconds: f32, peak: f32, mut voice: impl FnMut(f32) -> f32) -> Vec<f32
   let max = samples.iter().fold(0.0f32, |max, sample| max.max(sample.abs()));
   if max > 1e-6 {
     let gain = peak / max;
-    for sample in &mut samples {
-      *sample *= gain;
-    }
+    samples.iter_mut().for_each(|sample| *sample *= gain);
   }
   samples
 }

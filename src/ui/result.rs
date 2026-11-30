@@ -6,8 +6,8 @@ use itertools::Itertools;
 use super::ext::UiExt;
 use super::style::*;
 use super::tips::*;
-use super::widgets::open_chart_info;
-use crate::app::{AppData, ChartInfoPanel, RESULT_LOOP_DELAY, RecentPanel, Screen};
+use super::widgets::open_songs_info;
+use crate::app::{AppData, ChartInfoPanel, RESULT_LOOP_DELAY, Screen, SongsPanel};
 use crate::config::RecentSong;
 use crate::tuning::Field;
 
@@ -140,13 +140,13 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
 
 /// Overlay listing previously opened files. Entered from either the menu or
 /// the chart info page, so it is drawn after both of them.
-pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<RecentPanel>, mut chart_info: ResMut<ChartInfoPanel>, mut missing_files: Local<MissingCache>) {
+pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut panel: ResMut<SongsPanel>, mut chart_info: ResMut<ChartInfoPanel>, mut missing_files: Local<MissingCache>) {
   if !panel.open {
     return;
   }
   let Ok(ctx) = contexts.ctx_mut() else { return };
   apply_contrast_style(ctx, &data.appearance);
-  let entries = &data.recent;
+  let entries = &data.songs;
   missing_files.refresh(entries);
   let current_hash = data.song_hash;
   let selected = panel.selected.filter(|&index| index < entries.len());
@@ -278,12 +278,12 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
     panel.error = None;
   }
   if let Some(index) = delete_chart {
-    let deleted_hash = data.recent.get(index).map(|entry| entry.hash);
+    let deleted_hash = data.songs.get(index).map(|entry| entry.hash);
     match data.delete_recent_chart(index) {
     Ok(()) => {
       panel.confirm_delete = None;
       panel.selected_song = None;
-      panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
+      panel.selected = if data.songs.is_empty() { None } else { Some(index.min(data.songs.len() - 1)) };
       panel.error = None;
       if chart_info.target == deleted_hash {
         chart_info.open = false;
@@ -299,16 +299,16 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   }
   if let Some(index) = remove {
     data.remove_recent(index);
-    panel.selected = if data.recent.is_empty() { None } else { Some(index.min(data.recent.len() - 1)) };
+    panel.selected = if data.songs.is_empty() { None } else { Some(index.min(data.songs.len() - 1)) };
     panel.error = None;
   }
   if let Some(index) = details
-    && let Some(entry) = data.recent.get(index)
+    && let Some(entry) = data.songs.get(index)
   {
     let hash = entry.hash;
     panel.selected = Some(index);
     panel.open = false;
-    open_chart_info(&mut chart_info, &data, Some(hash));
+    open_songs_info(&mut chart_info, &data, Some(hash));
   } else if let Some(path) = open_path {
     match data.open_recent(&path) {
     Ok(()) => {

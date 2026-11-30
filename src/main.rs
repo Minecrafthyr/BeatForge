@@ -32,7 +32,7 @@ fn main() {
     .add_plugins(
       DefaultPlugins
         .set(AssetPlugin { file_path: asset_root.to_string_lossy().into_owned(), ..default() })
-        .set(WindowPlugin { primary_window: Some(Window { title: "BeatForge".into(), resolution: WindowResolution::new(1280, 800), resizable: true, transparent: true, ..default() }), ..default() }),
+        .set(WindowPlugin { primary_window: Some(Window { title: "BeatForge".into(), resolution: WindowResolution::new(1600, 900), resizable: true, transparent: true, ..default() }), ..default() }),
     )
     .add_plugins(EguiPlugin::default())
     .insert_resource(options.clone())

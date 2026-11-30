@@ -71,7 +71,7 @@ pub struct PreviewPanel {
 /// The "past charts" overlay, opened from the menu and the chart info page.
 /// It lists previously opened media files and lets one be re-opened by path.
 #[derive(Resource, Default)]
-pub struct RecentPanel {
+pub struct SongsPanel {
   pub open: bool,
   /// Index into [`AppData::recent`] whose metadata is shown.
   pub selected: Option<usize>,
