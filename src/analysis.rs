@@ -60,9 +60,9 @@ impl ChannelBands {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
-  pub sample_rate: u32,
   pub source_channels: usize,
   pub frames: usize,
+  pub sample_rate: u32,
   pub hop_seconds: f32,
   /// Time of the first analysis frame's center, in seconds.
   pub frame_offset: f32,

@@ -36,7 +36,7 @@ pub fn menu_ui(
           ui.hint("把声音变成可以玩的谱面");
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-          ui.label(egui::RichText::new("v0.1  ·  Bevy 0.20").size(11.0).color(MUTED));
+          ui.label(egui::RichText::new(format!("{}  ·  Bevy 0.20", env!("CARGO_PKG_VERSION"))).size(11.0).color(MUTED));
         });
       });
       ui.add_space(8.0);
