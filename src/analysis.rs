@@ -58,7 +58,7 @@ pub struct BandInfo {
 // }
 #[derive(Clone, Debug, Default)]
 pub struct ChannelBands {
-  frames: usize,
+  frames: u32,
   buf: Box<[f32]>,
 }
 pub struct ChannelBandsRef<'a> {
@@ -68,31 +68,40 @@ pub struct ChannelBandsRef<'a> {
   pub rms: &'a mut [f32],
 }
 impl ChannelBands {
-  pub fn new(frames: usize) -> Self { Self { frames, buf: vec![0.0; frames * (BANDS * 2 + 2)].into() } }
+  pub fn new(frames: u32) -> Self { Self { frames, buf: vec![0.0; frames as usize * (BANDS * 2 + 2)].into() } }
 
-  pub fn energy(&self) -> &[f32] { &self.buf[..self.frames * BANDS] }
+  #[inline]
+  fn frame_count(&self) -> usize { self.frames as usize }
+
+  pub fn energy(&self) -> &[f32] { &self.buf[..self.frame_count() * BANDS] }
 
   pub fn energy_at(&self, frame: usize, band: usize) -> f32 { self.energy()[frame * BANDS + band] }
 
-  pub fn flux(&self) -> &[f32] { &self.buf[self.frames * BANDS..self.frames * BANDS * 2] }
+  pub fn flux(&self) -> &[f32] { &self.buf[self.frame_count() * BANDS..self.frame_count() * BANDS * 2] }
 
   pub fn flux_at(&self, frame: usize, band: usize) -> f32 { self.flux()[frame * BANDS + band] }
 
-  pub fn centroid(&self) -> &[f32] { &self.buf[self.frames * BANDS * 2..self.frames * (BANDS * 2 + 1)] }
+  pub fn centroid(&self) -> &[f32] {
+    let start = self.frame_count() * BANDS * 2;
+    &self.buf[start..start + self.frame_count()]
+  }
 
-  pub fn rms(&self) -> &[f32] { &self.buf[self.frames * BANDS * 2..] }
+  pub fn rms(&self) -> &[f32] { &self.buf[self.frame_count() * (BANDS * 2 + 1)..] }
 
-  pub fn energy_mut(&mut self) -> &mut [f32] { &mut self.buf[..self.frames * BANDS] }
+  pub fn energy_mut(&mut self) -> &mut [f32] { &mut self.buf[..self.frames as usize * BANDS] }
 
-  pub fn flux_mut(&mut self) -> &mut [f32] { &mut self.buf[self.frames * BANDS..self.frames * BANDS * 2] }
+  pub fn flux_mut(&mut self) -> &mut [f32] { &mut self.buf[self.frames as usize * BANDS..self.frames as usize * BANDS * 2] }
 
-  pub fn centroid_mut(&mut self) -> &mut [f32] { &mut self.buf[self.frames * BANDS * 2..self.frames * (BANDS * 2 + 1)] }
+  pub fn centroid_mut(&mut self) -> &mut [f32] {
+    let (start, end) = (self.frames as usize * BANDS * 2, self.frames as usize * (BANDS * 2 + 1));
+    &mut self.buf[start..end]
+  }
 
-  pub fn rms_mut(&mut self) -> &mut [f32] { &mut self.buf[self.frames * BANDS * 2..] }
+  pub fn rms_mut(&mut self) -> &mut [f32] { &mut self.buf[self.frames as usize * (BANDS * 2 + 1)..] }
 
   #[inline]
   pub fn disjoint_mut(&mut self) -> ChannelBandsRef<'_> {
-    let f = self.frames;
+    let f = self.frame_count();
     let n = f * BANDS;
     let [energy, flux, centroid, rms] = unsafe { self.buf.get_disjoint_unchecked_mut([0..n, n..n * 2, n * 2..n * 2 + f, n * 2 + f..n * 2 + f * 2]) };
     ChannelBandsRef { energy, flux, centroid, rms }
@@ -101,8 +110,9 @@ impl ChannelBands {
 
 #[derive(Clone, Debug)]
 pub struct Analysis {
-  pub source_channels: usize,
-  pub frames: usize,
+  /// Source channel count; the loader accepts at most eight.
+  pub source_channels: u8,
+  pub frames: u32,
   pub sample_rate: u32,
   pub hop_seconds: f32,
   /// Time of the first analysis frame's center, in seconds.
@@ -168,7 +178,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
 
   let mut planner = RealFftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
-  let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands::new(frames)).collect();
+  let mut spectra: Vec<ChannelBands> = (0..channels).map(|_| ChannelBands::new(frames as u32)).collect();
   analyze_spectra(fft, samples, channels, frames, &window, &bands, &bins, &mut spectra, progress);
 
   for out in &mut spectra {
@@ -177,8 +187,8 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   progress(1.0);
   Analysis {
     sample_rate,
-    source_channels: channels,
-    frames,
+    source_channels: channels as u8,
+    frames: frames as u32,
     hop_seconds: HOP as f32 / sample_rate as f32,
     frame_offset: FFT_SIZE as f32 / (2.0 * sample_rate as f32),
     duration: total_frames as f32 / sample_rate as f32,
@@ -216,80 +226,69 @@ fn analyze_spectra(fft: Arc<dyn RealToComplex<f32>>, samples: &[f32], channels: 
   }
   let total_units = frames * channels;
   let workers = worker_budget(total_units);
+  let per_channel = workers.div_ceil(channels).max(1).min(frames.div_ceil(MIN_PARALLEL_FRAMES).max(1));
+  let chunk_frames = frames.div_ceil(per_channel).max(1);
 
-  if workers <= 1 {
-    let mut done = 0usize;
-    for out in spectra.iter_mut() {
-      let mut first_frame = 0;
-      while first_frame < frames {
-        let len = (frames - first_frame).min(frames); // 或 chunk_frames
-        let ChannelBandsRef { energy, flux: _, centroid, rms } = out.disjoint_mut();
-        let e = &mut energy[first_frame * BANDS..(first_frame + len) * BANDS];
-        let c = &mut centroid[first_frame..first_frame + len];
-        let r = &mut rms[first_frame..first_frame + len];
-        analyze_chunk(fft.as_ref(), samples, channels, ChunkJob { channel: 0, first_frame, energy: e, centroid: c, rms: r }, window, bands, bins, &AtomicUsize::new(0), |_| {});
-        done += len * channels;
-        progress(done as f32 / total_units as f32);
-        first_frame += len;
-      }
+  let mut jobs = Vec::new();
+  for (channel, out) in spectra.iter_mut().enumerate() {
+    let ChannelBandsRef { mut energy, mut centroid, mut rms, .. } = out.disjoint_mut();
+    let mut first_frame = 0;
+    while first_frame < frames {
+      let len = chunk_frames.min(frames - first_frame);
+      let (energy_chunk, remaining) = energy.split_at_mut(len * BANDS);
+      energy = remaining;
+      let (centroid_chunk, remaining) = centroid.split_at_mut(len);
+      centroid = remaining;
+      let (rms_chunk, remaining) = rms.split_at_mut(len);
+      rms = remaining;
+      jobs.push(ChunkJob { channel, first_frame, energy: energy_chunk, centroid: centroid_chunk, rms: rms_chunk });
+      first_frame += len;
+    }
+  }
+
+  let done = AtomicUsize::new(0);
+  // A single-core budget runs every channel in order; spawning one thread per
+  // channel would otherwise exceed the budget on small or many-channel inputs.
+  if workers <= 1 || jobs.len() <= 1 {
+    for job in jobs {
+      let report = |units: usize| progress(units as f32 / total_units as f32);
+      analyze_chunk(fft.as_ref(), samples, channels, job, window, bands, bins, &done, report);
     }
     return;
   }
 
-  let worker_count = workers.min(channels).max(1);
-  let base = channels / worker_count;
-  let rem = channels % worker_count;
-  let done = AtomicUsize::new(0);
-  let chunk_frames = frames.div_ceil(MIN_PARALLEL_FRAMES).max(MIN_PARALLEL_FRAMES);
-
+  // One thread per batch, never more than the worker budget, so a source with
+  // more channels than the machine has cores does not oversubscribe it.
+  let worker_count = workers.min(jobs.len()).max(1);
+  let mut batches: Vec<Vec<ChunkJob>> = (0..worker_count).map(|_| Vec::new()).collect();
+  for (index, job) in jobs.into_iter().enumerate() {
+    batches[index % worker_count].push(job);
+  }
   std::thread::scope(|scope| {
-    let mut rest = spectra;
-    let mut start_ch = 0usize;
-    let mut handles = Vec::with_capacity(worker_count);
-    for i in 0..worker_count {
-      let len = base + usize::from(i < rem);
-      let (mine, tail) = rest.split_at_mut(len);
-      rest = tail;
-      let ch0 = start_ch;
-      start_ch += len;
+    let mut handles = Vec::with_capacity(batches.len());
+    for batch in batches {
       let fft = fft.clone();
       let done = &done;
-      handles.push(
-        std::thread::Builder::new()
-          .stack_size(256 * 1024)
-          .spawn_scoped(scope, move || {
-            for (off, out) in mine.iter_mut().enumerate() {
-              let channel = ch0 + off;
-              let mut first = 0;
-              while first < frames {
-                let n = chunk_frames.min(frames - first);
-                let ChannelBandsRef { energy, flux: _, centroid, rms } = out.disjoint_mut();
-                let e = &mut energy[first * BANDS..(first + n) * BANDS];
-                let c = &mut centroid[first..first + n];
-                let r = &mut rms[first..first + n];
-                analyze_chunk(fft.as_ref(), samples, channels, ChunkJob { channel, first_frame: first, energy: e, centroid: c, rms: r }, window, bands, bins, done, |_| {});
-                first += n;
-              }
-            }
-          })
-          .expect("spawn spectral worker"),
-      );
+      handles.push(scope.spawn(move || {
+        for job in batch {
+          analyze_chunk(fft.as_ref(), samples, channels, job, window, bands, bins, done, |_| {});
+        }
+      }));
     }
-    // 进度轮询（不变）
-    let mut reported: Option<Instant> = None;
-    while !handles.iter().all(|h| h.is_finished()) {
-      if reported.is_none_or(|t: Instant| t.elapsed() >= PROGRESS_POLL) {
+    let mut reported = None;
+    while !handles.iter().all(|handle| handle.is_finished()) {
+      let due = reported.is_none_or(|reported: Instant| reported.elapsed() >= PROGRESS_POLL);
+      if due {
         progress((done.load(Ordering::Relaxed).min(total_units)) as f32 / total_units as f32);
         reported = Some(Instant::now());
       }
       std::thread::sleep(COMPLETION_POLL);
     }
-    for h in handles {
-      h.join().expect("spectral analysis worker panicked");
+    for handle in handles {
+      handle.join().expect("spectral analysis worker panicked");
     }
   });
 }
-
 /// Analyses one chunk for one channel. The FFT plan is shared, while the
 /// working buffer and scratch space are allocated once per chunk, so the
 /// allocating `process` is never used per frame. A real-input transform runs an

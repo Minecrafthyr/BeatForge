@@ -25,7 +25,7 @@ use crate::config::{NoteSoundMap, SoundChoice, SoundStyle};
 const OUTPUT_BUFFER_FRAMES: u32 = 1024;
 
 /// One style's rendered `(hit, pass)` voices.
-type StyleVoices = (Arc<[f32]>, Arc<[f32]>);
+type StyleVoices = (Arc<Vec<f32>>, Arc<Vec<f32>>);
 
 struct StretchJob {
   rate: f32,
@@ -36,12 +36,12 @@ struct StretchJob {
 /// the whole track into the audio engine.
 #[derive(Clone)]
 struct SharedSamples {
-  data: Arc<[f32]>,
+  data: Arc<Vec<f32>>,
   pos: usize,
 }
 
 impl SharedSamples {
-  fn new(data: Arc<[f32]>) -> Self { Self { data, pos: 0 } }
+  fn new(data: Arc<Vec<f32>>) -> Self { Self { data, pos: 0 } }
 }
 
 impl Iterator for SharedSamples {
@@ -76,7 +76,7 @@ pub struct AudioEngine {
   player: Option<Player>,
   error: Option<String>,
   stretch: Option<StretchJob>,
-  prepared: Option<(f32, Arc<[f32]>)>,
+  prepared: Option<(f32, Arc<Vec<f32>>)>,
   /// Built-in feedback voices indexed by [`SoundStyle::index`], rendered on
   /// first use and kept for the engine's lifetime so mixing per-kind styles
   /// never re-renders.
@@ -111,7 +111,7 @@ impl AudioEngine {
 
   /// Starts a pitch-preserving tempo conversion when `rate` is not 1.0.
   /// The countdown gives ffmpeg enough time to prepare before the song starts.
-  pub fn prepare_rate(&mut self, stereo: Arc<[f32]>, rate: f32) {
+  pub fn prepare_rate(&mut self, stereo: Arc<Vec<f32>>, rate: f32) {
     self.stretch = None;
     self.prepared = None;
     let rate = rate.clamp(0.25, 3.0);
@@ -134,7 +134,7 @@ impl AudioEngine {
     match result {
     Ok(Ok(buffer)) => {
       self.stretch = None;
-      self.prepared = Some((rate, Arc::from(buffer)));
+      self.prepared = Some((rate, Arc::new(buffer)));
       true
     }
     Ok(Err(error)) => {
@@ -153,7 +153,7 @@ impl AudioEngine {
 
   /// Plays the original buffer at 1.0×, or a prepared tempo-converted buffer
   /// at 1.0×, so the pitch never follows the playback rate.
-  pub fn start_ready(&mut self, stereo: Arc<[f32]>, rate: f32, volume: f32) -> bool {
+  pub fn start_ready(&mut self, stereo: Arc<Vec<f32>>, rate: f32, volume: f32) -> bool {
     let rate = rate.clamp(0.25, 3.0);
     if (rate - 1.0).abs() > 0.002
       && let Some((prepared_rate, buffer)) = self.prepared.take()
@@ -167,7 +167,7 @@ impl AudioEngine {
   /// `speed` is rodio's resampling speed, `source_scale` converts played-buffer
   /// seconds to source-audio seconds, and `latency_scale` converts the device
   /// latency to source-audio seconds (always the chart's playback rate).
-  fn start_buffer(&mut self, stereo: Arc<[f32]>, speed: f32, source_scale: f32, latency_scale: f32, volume: f32) -> bool {
+  fn start_buffer(&mut self, stereo: Arc<Vec<f32>>, speed: f32, source_scale: f32, latency_scale: f32, volume: f32) -> bool {
     self.stop();
     let Some(sink) = &self.sink else { return false };
     if stereo.is_empty() {
@@ -248,14 +248,14 @@ impl AudioEngine {
   pub fn load_feedback_style(&mut self, style: SoundStyle) {
     let slot = &mut self.style_cache[style.index()];
     if slot.is_none() {
-      *slot = Some((Arc::from(render_voice(style, false)), Arc::from(render_voice(style, true))));
+      *slot = Some((Arc::new(render_voice(style, false)), Arc::new(render_voice(style, true))));
     }
   }
 
   /// Samples a resolved choice plays. A style uses exactly that style's voice;
   /// a custom file that is empty, missing or failed to decode falls back to
   /// `fallback` so a broken path never silences the feedback.
-  fn choice_samples(&mut self, kind: NoteKind, choice: &SoundChoice, fallback: SoundStyle) -> Option<Arc<[f32]>> {
+  fn choice_samples(&mut self, kind: NoteKind, choice: &SoundChoice, fallback: SoundStyle) -> Option<Arc<Vec<f32>>> {
     match choice {
     SoundChoice::Style(style) => Some(self.style_voice(*style, kind == Pass)),
     SoundChoice::File { .. } => match choice.file().and_then(|path| self.custom_file(path)) {
@@ -266,7 +266,7 @@ impl AudioEngine {
   }
 
   /// Cached sample for one style's hit or pass voice, rendered on first use.
-  fn style_voice(&mut self, style: SoundStyle, pass: bool) -> Arc<[f32]> {
+  fn style_voice(&mut self, style: SoundStyle, pass: bool) -> Arc<Vec<f32>> {
     self.load_feedback_style(style);
     let (hit, tap) = self.style_cache[style.index()].as_ref().expect("load_feedback_style fills the slot");
     if pass { tap.clone() } else { hit.clone() }
@@ -298,14 +298,14 @@ impl AudioEngine {
     }
   }
 
-  fn custom_file(&self, path: &str) -> Option<Arc<[f32]>> {
+  fn custom_file(&self, path: &str) -> Option<Arc<Vec<f32>>> {
     match self.custom.get(path)? {
     CustomSound::Ready(samples) => Some(samples.clone()),
     CustomSound::Failed(_) => None,
     }
   }
 
-  fn play_voice(&self, samples: Arc<[f32]>, volume: f32) {
+  fn play_voice(&self, samples: Arc<Vec<f32>>, volume: f32) {
     let Some(sink) = &self.sink else { return };
     let player = Player::connect_new(sink.mixer());
     player.append(SharedSamples::new(samples));
@@ -383,12 +383,12 @@ fn atempo_chain(rate: f32) -> String {
 
 /// One decoded custom sound file, or the reason it could not be decoded.
 enum CustomSound {
-  Ready(Arc<[f32]>),
+  Ready(Arc<Vec<f32>>),
   Failed(String),
 }
 
 /// Decodes an audio file into the 48 kHz stereo buffer every voice shares, mixed down to mono, resampled to 48 kHz and truncated to [`MAX_CUSTOM_SECONDS`] so one long file cannot monopolize memory. The conversion happens here so playback never converts on the audio thread.
-fn decode_sound_file(path: &str) -> Result<Arc<[f32]>, String> {
+fn decode_sound_file(path: &str) -> Result<Arc<Vec<f32>>, String> {
   let file = std::fs::File::open(path).map_err(|error| format!("无法打开音效文件：{error}"))?;
   let decoder = Decoder::new(std::io::BufReader::new(file)).map_err(|error| format!("无法解码音效文件：{error}"))?;
   let channels = decoder.channels().get() as usize;
@@ -408,15 +408,15 @@ fn decode_sound_file(path: &str) -> Result<Arc<[f32]>, String> {
       in_frame = 0;
     }
   }
-  resample(&samples, rate, SOUND_RATE as u32)
+  Ok(Arc::new(resample(&samples, rate, SOUND_RATE as u32)?))
 }
 
 /// Linearly interpolates stereo `samples` from `from` Hz to `to` Hz. Feedback
 /// sounds are short transients, which linear interpolation reproduces well
 /// enough; a same-rate conversion is a plain copy.
-fn resample(samples: &[f32], from: u32, to: u32) -> Result<Arc<[f32]>, String> {
+fn resample(samples: &[f32], from: u32, to: u32) -> Result<Vec<f32>, String> {
   if from == to || samples.is_empty() {
-    return Ok(Arc::from(samples));
+    return Ok(samples.to_vec());
   }
   let frames = samples.len() / 2;
   let ratio = f64::from(from) / f64::from(to);
@@ -433,7 +433,7 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Result<Arc<[f32]>, String> {
       output.push(first + (second - first) * fraction);
     }
   }
-  Ok(Arc::from(output))
+  Ok(output)
 }
 
 /// Feedback samples share the 48 kHz stereo format of [`SharedSamples`].

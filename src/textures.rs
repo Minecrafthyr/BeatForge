@@ -91,8 +91,8 @@ fn note_glyph(size: u32) -> Image {
   let s = size as f32;
   let scale = s / 160.0;
   image_rgba(size, size, |px, py| {
-    let mut covered = 0.0;
     const SS: u32 = 4;
+    let mut covered = 0.0;
     for sy in 0..SS {
       for sx in 0..SS {
         let x = (px as f32 + (sx as f32 + 0.5) / SS as f32) / scale;

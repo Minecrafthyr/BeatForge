@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 
@@ -10,7 +11,7 @@ use crate::tuning::Field;
 
 pub(super) enum LoadMsg {
   Progress(f32, String),
-  Finished(Result<Box<LoadedMedia>, String>),
+  Finished(Result<Box<LoadedMedia>, String>, Duration),
 }
 
 pub(super) struct LoadJob {
@@ -20,6 +21,7 @@ pub(super) struct LoadJob {
 pub(super) fn spawn_job<F>(name: &str, work: F) -> LoadJob
 where F: FnOnce(&mut dyn FnMut(LoadMsg)) -> Result<Box<LoadedMedia>, String> + Send + 'static {
   let (tx, rx) = channel();
+  let started = Instant::now();
   std::thread::Builder::new()
     .name(name.into())
     .spawn(move || {
@@ -27,7 +29,7 @@ where F: FnOnce(&mut dyn FnMut(LoadMsg)) -> Result<Box<LoadedMedia>, String> + S
         _ = tx.send(message);
       };
       let result = work(&mut send);
-      _ = tx.send(LoadMsg::Finished(result));
+      _ = tx.send(LoadMsg::Finished(result, started.elapsed()));
     })
     .expect("failed to spawn media loader");
   LoadJob { rx: Mutex::new(rx) }

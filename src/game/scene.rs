@@ -41,8 +41,8 @@ pub(super) fn spawn_notes(commands: &mut Commands, textures: &Textures, chart: &
   let size = NOTE_SIZE * size_scale;
   let lane_count = chart.lane_count.clamp(1, 8);
   for (index, note) in chart.notes.iter().enumerate() {
-    let x = lane_x(note.lane, lane_count);
-    let color = appearance.note_color_bevy_for(note.lane, lane_count, note.kind);
+    let x = lane_x(usize::from(note.lane), lane_count);
+    let color = appearance.note_color_bevy_for(usize::from(note.lane), lane_count, note.kind);
     let y = JUDGE_Y + (note.time + COUNTDOWN) * speed;
     let image = match note.kind {
     Pass => textures.pass.clone(),
@@ -389,7 +389,7 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
     let Some(runtime) = game.notes.get(visual.index) else { continue };
     let sprite_size = if runtime.note.kind == Pass { size * PASS_INK_SCALE } else { size };
     sprite.custom_size = Some(Vec2::splat(sprite_size));
-    let base = game.appearance.note_color_bevy_for(runtime.note.lane, lane_count, runtime.note.kind).with_alpha(0.95);
+    let base = game.appearance.note_color_bevy_for(usize::from(runtime.note.lane), lane_count, runtime.note.kind).with_alpha(0.95);
     visual.base_color = base;
     sprite.color = base;
   }
@@ -399,7 +399,7 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
       sprite.custom_size = Some(Vec2::splat(size));
     }
     let alpha = if part.tail { 0.9 } else { 0.38 };
-    let base = game.appearance.note_color_bevy_for(runtime.note.lane, lane_count, runtime.note.kind).with_alpha(alpha);
+    let base = game.appearance.note_color_bevy_for(usize::from(runtime.note.lane), lane_count, runtime.note.kind).with_alpha(alpha);
     part.base_color = base;
     sprite.color = base;
   }

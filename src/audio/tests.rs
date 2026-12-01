@@ -203,7 +203,7 @@ fn quiet_tracks_receive_more_gain_than_loud_ones() {
 
 #[test]
 fn shared_source_reports_the_whole_buffer_once() {
-  let data = Arc::new([0.1, -0.2, 0.3, -0.4]);
+  let data = Arc::new(vec![0.1, -0.2, 0.3, -0.4]);
   let mut source = SharedSamples::new(data.clone());
   assert_eq!(source.current_span_len(), Some(4));
   assert_eq!(source.total_duration(), Some(Duration::from_secs_f64(4.0 / 96_000.0)));

@@ -71,9 +71,12 @@ pub fn menu_ui(
             ui.clipped_label(&song_name, egui::RichText::new(&song_name).size(15.0).strong().color(TEXT), ui.available_width());
             let mut meta = String::new();
             format_time_into(media.duration(), &mut meta);
-            _ = write!(meta, "  ·  {}", format_channels(media.info.audio_channels));
+            _ = write!(meta, "  ·  {}", format_channels(usize::from(media.info.audio_channels)));
             if media.info.has_video {
               _ = write!(meta, "  ·  视频 {}×{}", media.info.width, media.info.height);
+            }
+            if let Some(load_time) = data.load_time {
+              _ = write!(meta, "  ·  加载耗时 {:.2} 秒", load_time.as_secs_f32());
             }
             ui.hint(&meta);
           }

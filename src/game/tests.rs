@@ -90,7 +90,7 @@ fn autoplay_hits_pass_notes_in_the_preview() {
   assert_eq!(world.resource::<Gameplay>().notes[0].state, NoteState::Done, "a faded pass note must be retired without `resolve_notes`");
 }
 
-fn note(kind: NoteKind, lane: usize) -> RuntimeNote { RuntimeNote { note: Note { time: 1.0, lane, kind, duration: 0.0, channel: 0, strength: 1.0 }, state: NoteState::Pending } }
+fn note(kind: NoteKind, lane: u8) -> RuntimeNote { RuntimeNote { note: Note { time: 1.0, lane, kind, duration: 0.0, channel: 0, strength: 1.0 }, state: NoteState::Pending } }
 
 /// Each judged note queues its own kind, so the sound player can resolve the
 /// per-kind assignment instead of playing one global style.

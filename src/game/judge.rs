@@ -48,11 +48,11 @@ pub fn resolve_notes(mut game: ResMut<Gameplay>) {
   let mut pass_credits = pass_sources(&game, judge_time);
   for index in 0..game.notes.len() {
     let note = game.notes[index].note;
-    let lane_pressed = game.lanes.get(note.lane).is_some_and(|lane| lane.pressed);
+    let lane_pressed = game.lanes.get(usize::from(note.lane)).is_some_and(|lane| lane.pressed);
     match game.notes[index].state {
     NoteState::Pending if note.kind == Pass && judge_time >= note.time => {
       game.notes[index].state = NoteState::Pass { started: game.time, hit: false };
-      if pass_ready(&game, note.lane, lane_pressed, judge_time, &mut pass_credits) {
+      if pass_ready(&game, usize::from(note.lane), lane_pressed, judge_time, &mut pass_credits) {
         hit_pass(&mut game, index);
       }
     }
@@ -60,7 +60,7 @@ pub fn resolve_notes(mut game: ResMut<Gameplay>) {
     NoteState::Hold { auto: false, key, .. } if judge_time < note.end() && !hold_sustained(&game, key) && game.time > note.time + 0.02 => actions.push((index, Resolution::Break)),
     NoteState::Hold { quality, auto: false, .. } if judge_time >= note.end() => actions.push((index, Resolution::Award(quality))),
     NoteState::Pass { started, hit: false } if game.time - started > PASS_FADE => actions.push((index, Resolution::Miss)),
-    NoteState::Pass { started, hit: false } if pass_ready(&game, note.lane, lane_pressed, judge_time, &mut pass_credits) => {
+    NoteState::Pass { started, hit: false } if pass_ready(&game, usize::from(note.lane), lane_pressed, judge_time, &mut pass_credits) => {
       game.notes[index].state = NoteState::Pass { started, hit: false };
       hit_pass(&mut game, index);
     }
@@ -127,7 +127,7 @@ pub(super) fn break_hold(game: &mut Gameplay, index: usize) {
   if game.notes[index].state == NoteState::Done {
     return;
   }
-  let lane = game.notes[index].note.lane;
+  let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Broken { started: game.time };
   game.popup = Some(Popup::judgement(Judgement::Miss));
@@ -152,7 +152,7 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   game.notes[index].state = NoteState::Pass { started, hit: true };
   game.popup = Some(Popup::judgement(Judgement::Perfect));
   let note = game.notes[index].note;
-  game.effects.push((note.lane, Judgement::Perfect.color()));
+  game.effects.push((usize::from(note.lane), Judgement::Perfect.color()));
   game.pass_sounds_pending.push(note.kind);
   check_restart_threshold(game, Judgement::Perfect);
 }
@@ -161,7 +161,7 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   if game.notes[index].state == NoteState::Done {
     return;
   }
-  let lane = game.notes[index].note.lane;
+  let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(judgement);
   game.notes[index].state = NoteState::Done;
   game.popup = Some(Popup::judgement(judgement));
@@ -224,7 +224,7 @@ fn miss_note(game: &mut Gameplay, index: usize) {
   if game.notes[index].state == NoteState::Done {
     return;
   }
-  let lane = game.notes[index].note.lane;
+  let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Done;
   game.popup = Some(Popup::judgement(Judgement::Miss));

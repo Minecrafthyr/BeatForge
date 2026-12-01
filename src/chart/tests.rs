@@ -3,8 +3,9 @@ use crate::analysis::{ChannelBands, ChannelBandsRef, fine_bands};
 
 fn synthetic() -> Analysis {
   let frames = 240;
-  let mut c = ChannelBands::new(frames);
-  let ChannelBandsRef { energy, flux, centroid, .. } = c.disjoint_mut();
+  let mut c = ChannelBands::new(frames as u32);
+  let ChannelBandsRef { energy, flux, centroid, rms } = c.disjoint_mut();
+  rms.fill(0.5);
   for frame in (5..frames).step_by(12) {
     for band in 0..8 {
       energy[frame * BANDS + band] = 0.9;
@@ -19,7 +20,7 @@ fn synthetic() -> Analysis {
     }
     centroid[frame] = 2_000.0;
   }
-  Analysis { sample_rate: 48_000, source_channels: 1, frames, hop_seconds: 512.0 / 48_000.0, frame_offset: 2048.0 / 96_000.0, duration: 4.0, bands: fine_bands(48_000), channels: vec![c], waveform: vec![0.2; 64] }
+  Analysis { sample_rate: 48_000, source_channels: 1, frames: frames as u32, hop_seconds: 512.0 / 48_000.0, frame_offset: 2048.0 / 96_000.0, duration: 4.0, bands: fine_bands(48_000), channels: vec![c], waveform: vec![0.2; 64] }
 }
 
 #[test]
@@ -33,7 +34,7 @@ fn generates_sorted_playable_notes() {
   assert!(!chart.notes.is_empty());
   assert_eq!(chart.lane_count, 2);
   assert!(chart.notes.windows(2).all(|window| window[0].time <= window[1].time));
-  assert!(chart.notes.iter().all(|note| note.lane < chart.lane_count && note.time >= 0.0));
+  assert!(chart.notes.iter().all(|note| usize::from(note.lane) < chart.lane_count && note.time >= 0.0));
   let (_, _, holds) = chart.counts();
   assert!(holds > 0);
   assert!(chart.nps() > 0.5);
@@ -62,7 +63,7 @@ fn strips_hits_inside_the_same_hold_lane() {
   let mut chart = Chart { bpm: 120.0, notes: vec![hold, inside, other_lane, at_start], duration: 3.0, lane_count: 2, channels: 1, lanes_per_channel: 2 };
   strip_hits_inside_holds(&mut chart);
   assert_eq!(chart.notes.len(), 3);
-  assert!(chart.notes.iter().any(|note| note.time == 1.3 && note.lane == 1));
+  assert!(chart.notes.iter().any(|note| note.time == 1.3 && usize::from(note.lane) == 1));
 }
 
 #[test]
@@ -92,7 +93,7 @@ fn every_lane_has_notes_on_a_multi_channel_chart() {
   assert_eq!(chart.channels, 2);
   assert_eq!(chart.lane_count, 4);
   assert!(chart.lane_counts().iter().all(|&count| count > 0));
-  assert!(chart.notes.iter().all(|note| note.lane < 4));
+  assert!(chart.notes.iter().all(|note| usize::from(note.lane) < 4));
 }
 
 #[test]
@@ -154,4 +155,13 @@ fn notes_land_on_the_detected_beat_grid() {
     let position = (note.time - grid.phase) / grid.step;
     assert!((position - position.round()).abs() < 0.02, "note {} is off beat", note.time);
   }
+}
+
+/// Notes and the working candidates are the bulk of a generated chart's
+/// memory, so their compact layout is part of the memory budget: a field that
+/// grows back is a regression.
+#[test]
+fn notes_and_candidates_stay_compact() {
+  assert_eq!(std::mem::size_of::<Note>(), 16);
+  assert_eq!(std::mem::size_of::<Candidate>(), 32);
 }

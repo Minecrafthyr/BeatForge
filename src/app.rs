@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
+use std::time::Duration;
 
 pub use appearance::*;
 use bevy::prelude::*;
@@ -68,6 +69,9 @@ pub struct AppData {
   pub appearance: Appearance,
   pub media: Option<Box<LoadedMedia>>,
   pub chart: Option<chart::Chart>,
+  /// Wall-clock duration of the most recent media load, shown on the start
+  /// screen so slow files are easy to spot.
+  pub load_time: Option<Duration>,
   pub progress: f32,
   pub status: String,
   pub error: Option<String>,
@@ -109,6 +113,7 @@ impl AppData {
       appearance,
       media: None,
       chart: None,
+      load_time: None,
       progress: 0.0,
       status: "拖入音频或视频，或载入内置演示".into(),
       error: None,
@@ -157,6 +162,7 @@ impl AppData {
 
   pub fn begin_demo(&mut self) {
     self.release_media();
+    self.load_time = None;
     self.progress = 0.0;
     self.error = None;
     self.recent_notice = None;
@@ -169,6 +175,7 @@ impl AppData {
 
   pub fn begin_load(&mut self, path: PathBuf) {
     self.release_media();
+    self.load_time = None;
     self.progress = 0.0;
     self.error = None;
     self.recent_notice = None;
@@ -272,14 +279,15 @@ impl AppData {
         self.progress = p;
         self.status = status;
       }
-      LoadMsg::Finished(result) => {
+      LoadMsg::Finished(result, elapsed) => {
         finished = true;
         self.progress = 1.0;
+        self.load_time = Some(elapsed);
         match result {
         Ok(media) => {
           self.error = None;
           let hash = media.hash;
-          self.open_song(hash, &media.info.title, media.info.audio_channels);
+          self.open_song(hash, &media.info.title, usize::from(media.info.audio_channels));
           self.note_recent(&media.info.path, hash);
           self.status.clear();
           let name = self.song_name().to_owned();
@@ -312,9 +320,9 @@ impl AppData {
     }
   }
 
-  pub fn max_source_channels(&self) -> usize { self.media.as_ref().map_or(6, |m| m.info.audio_channels.clamp(1, 8)) }
+  pub fn max_source_channels(&self) -> usize { self.media.as_ref().map_or(6, |m| usize::from(m.info.audio_channels.clamp(1, 8))) }
 
-  pub fn source_channels(&self) -> usize { self.media.as_ref().map_or(2, |m| m.info.audio_channels) }
+  pub fn source_channels(&self) -> usize { self.media.as_ref().map_or(2, |m| usize::from(m.info.audio_channels)) }
 
   /// Restores every tunable parameter and every appearance option, keeping the
   /// loaded media, per-song presets and play history untouched.

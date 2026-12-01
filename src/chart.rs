@@ -33,13 +33,17 @@ impl NoteKind {
 pub struct Note {
   /// Start time in source-audio seconds.
   pub time: f32,
-  pub lane: usize,
-  pub kind: NoteKind,
   /// Hold length in seconds; zero for the other kinds.
   pub duration: f32,
-  pub channel: usize,
   /// Normalized onset strength used for visual intensity.
   pub strength: f32,
+  /// Lane index. The keyboard layout caps a chart at eight lanes, so a byte is
+  /// enough and keeps the whole note in 16 bytes.
+  pub lane: u8,
+  /// Merged-channel index; never exceeds the eight source channels the loader
+  /// accepts.
+  pub channel: u8,
+  pub kind: NoteKind,
 }
 
 impl Note {
@@ -75,7 +79,7 @@ impl Chart {
   pub fn lane_counts(&self) -> Box<[usize]> {
     let mut counts = vec![0; self.lane_count].into_boxed_slice();
     for note in &self.notes {
-      counts[note.lane] += 1;
+      counts[usize::from(note.lane)] += 1;
     }
     counts
   }
@@ -90,10 +94,10 @@ struct Merged {
 
 impl Merged {
   fn new(analysis: &Analysis, target: usize) -> Self {
-    let groups = channel_groups(analysis.source_channels, target);
+    let groups = channel_groups(usize::from(analysis.source_channels), target);
     let channels = groups.len();
-    let frames = analysis.frames;
-    let mut channel_bands = ChannelBands::new(channels * frames);
+    let frames = analysis.frames as usize;
+    let mut channel_bands = ChannelBands::new((channels * frames) as u32);
     let ChannelBandsRef { energy, flux, centroid, rms } = channel_bands.disjoint_mut();
     for (group_index, group) in groups.iter().enumerate() {
       let scale = 1.0 / group.len().max(1) as f32;
@@ -135,7 +139,7 @@ impl Merged {
 
 /// Greedy onset selection sorted by strength, then beat-snapped lane placement.
 pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
-  let target = params.merge_channels.clamp(1, analysis.source_channels.max(1));
+  let target = params.merge_channels.clamp(1, usize::from(analysis.source_channels).max(1));
   let lanes_per_channel = params.effective_lanes_per_channel();
   let lane_count = target * lanes_per_channel;
   let mut chart = Chart { duration: analysis.duration, lane_count, channels: target, lanes_per_channel, .. };
@@ -173,13 +177,13 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
       let after = merged.mean_rms(channel, frame + 1, frame + loudness_window + 1);
       candidates.push(Candidate {
         time,
-        frame,
-        channel,
         strength,
         centroid: merged.channel_bands.centroid()[channel * merged.frames + frame],
         loudness: merged.rms_at(channel, frame) / loudness_reference,
         before_loudness: before / loudness_reference,
         after_loudness: after / loudness_reference,
+        frame: frame as u32,
+        channel: channel as u8,
       });
     }
   }
@@ -201,17 +205,19 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
     if selected.len() >= target_notes {
       break;
     }
-    if per_channel[candidate.channel] >= quota {
+    let channel = usize::from(candidate.channel);
+    if per_channel[channel] >= quota {
       continue;
     }
-    let row = candidate.channel * merged.frames;
-    let start = candidate.frame.saturating_sub(gap_frames);
-    let end = (candidate.frame + gap_frames + 1).min(merged.frames);
+    let row = channel * merged.frames;
+    let frame = candidate.frame as usize;
+    let start = frame.saturating_sub(gap_frames);
+    let end = (frame + gap_frames + 1).min(merged.frames);
     if occupied[row + start..row + end].iter().any(|&value| value) {
       continue;
     }
     occupied[row + start..row + end].fill(true);
-    per_channel[candidate.channel] += 1;
+    per_channel[channel] += 1;
     selected.push(*candidate);
   }
 
@@ -238,7 +244,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
     let duration = if kind == Hold { duration.min(analysis.duration - candidate.time - 0.08).max(0.0) } else { 0.0 };
     let kind = if kind == Hold && duration < grid.step { Hit } else { kind };
     lane_free[lane] = if kind == Hold { candidate.time + duration + 0.10 } else { candidate.time + 0.045 };
-    chart.notes.push(Note { time: candidate.time, lane, kind, duration: if kind == Hold { duration } else { 0.0 }, channel: candidate.channel, strength: candidate.strength.min(2.0) });
+    chart.notes.push(Note { time: candidate.time, duration: if kind == Hold { duration } else { 0.0 }, strength: candidate.strength.min(2.0), lane: lane as u8, channel: candidate.channel, kind });
   }
 
   add_coverage(&mut chart, analysis, &merged, grid, params, &frequency, lane_count, loudness_reference, &pitch_ranks);
@@ -285,7 +291,7 @@ fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: B
     if inside_hold(&holds, lane, time) {
       continue;
     }
-    chart.notes.push(Note { time, lane, kind: Pass, duration: 0.0, channel, strength: level.min(2.0) });
+    chart.notes.push(Note { time, duration: 0.0, strength: level.min(2.0), lane: lane as u8, channel: channel as u8, kind: Pass });
     last_added = time;
   }
 }
@@ -307,7 +313,7 @@ fn is_peak(scores: &[f32], frame: usize) -> bool { scores[frame] >= scores[frame
 fn content_range(analysis: &Analysis) -> Range<f32> {
   let mut per_band = [0.0f32; BANDS];
   for channel in &analysis.channels {
-    for frame in 0..analysis.frames {
+    for frame in 0..analysis.frames as usize {
       for (band, value) in per_band.iter_mut().enumerate() {
         *value += channel.energy_at(frame, band);
       }
@@ -360,11 +366,12 @@ fn choose_lane(preferred: usize, lanes: usize, time: f32, lane_free: &[f32], rol
 
 /// Every hold in the chart as `(lane, start, end)`. Building it once turns the
 /// per-candidate hold test into a linear scan of holds instead of all notes.
-fn chart_holds(chart: &Chart) -> Vec<(usize, f32, f32)> { chart.notes.iter().filter(|note| note.kind == Hold).map(|note| (note.lane, note.time, note.end())).collect() }
+fn chart_holds(chart: &Chart) -> Vec<(usize, f32, f32)> { chart.notes.iter().filter(|note| note.kind == Hold).map(|note| (usize::from(note.lane), note.time, note.end())).collect() }
 
 fn inside_hold(holds: &[(usize, f32, f32)], lane: usize, time: f32) -> bool { holds.iter().any(|&(hold_lane, start, end)| hold_lane == lane && time > start + 0.01 && time < end - 0.01) }
 
 /// True when `times` (sorted) already contains a note within 0.12 s of `time`.
+/// TODO: a nearby time setting
 fn nearby_note(times: &[f32], time: f32) -> bool {
   let index = times.partition_point(|slot| *slot < time - 0.12);
   times[index..].first().is_some_and(|slot| (slot - time).abs() < 0.12)
@@ -382,7 +389,7 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
   // an empty lane is a binary search instead of a full chart scan per candidate.
   let mut lane_times = vec![vec![]; chart.lane_count];
   for note in &chart.notes {
-    lane_times[note.lane].push(note.time);
+    lane_times[usize::from(note.lane)].push(note.time);
   }
   for times in lane_times.iter_mut().take(lane_count) {
     times.sort_by(f32::total_cmp);
@@ -397,7 +404,7 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
       if inside_hold(&holds, lane, time) || nearby_note(times, time) {
         continue;
       }
-      chart.notes.push(Note { time, lane, kind: Hit, duration: 0.0, channel, strength: strength.min(2.0) });
+      chart.notes.push(Note { time, duration: 0.0, strength: strength.min(2.0), lane: lane as u8, channel, kind: Hit });
       insert_time(times, time);
       added += 1;
       if added >= 2 {
@@ -413,7 +420,7 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
         candidates.iter().find(|c| !inside_hold(&holds, lane, c.time))
       };
       if let Some(&Candidate { time, channel, strength, .. }) = fallback {
-        chart.notes.push(Note { time, lane, kind: Hit, duration: 0.0, channel, strength: strength.min(2.0) });
+        chart.notes.push(Note { time, duration: 0.0, strength: strength.min(2.0), lane: lane as u8, channel, kind: Hit });
       }
     }
   }
@@ -426,20 +433,21 @@ fn strip_hits_inside_holds(chart: &mut Chart) {
   if holds.is_empty() {
     return;
   }
-  chart.notes.retain(|note| note.kind != Hit || !holds.iter().any(|&(lane, start, end)| lane == note.lane && note.time > start + 0.01 && note.time < end - 0.01));
+  chart.notes.retain(|note| note.kind != Hit || !holds.iter().any(|&(lane, start, end)| lane == usize::from(note.lane) && note.time > start + 0.01 && note.time < end - 0.01));
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Candidate {
   time: f32,
-  frame: usize,
-  channel: usize,
   strength: f32,
   centroid: f32,
   /// RMS at the onset and the mean RMS before/after it, relative to the track's loud reference.
   loudness: f32,
   before_loudness: f32,
   after_loudness: f32,
+  /// Analysis frame; `u32` covers over a year of audio at the fixed hop.
+  frame: u32,
+  channel: u8,
 }
 
 fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: &Params) -> Vec<f32> {

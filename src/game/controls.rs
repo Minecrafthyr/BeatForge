@@ -120,7 +120,7 @@ fn feedback_lane(game: &Gameplay, key: KeyCode) -> usize {
 fn best_note(game: &Gameplay, allowed: impl Fn(usize) -> bool) -> Option<(usize, Judgement)> {
   let mut best: Option<(usize, Judgement, f32)> = None;
   for (index, runtime) in game.notes.iter().enumerate() {
-    if runtime.state != NoteState::Pending || runtime.note.kind == Pass || !allowed(runtime.note.lane) {
+    if runtime.state != NoteState::Pending || runtime.note.kind == Pass || !allowed(usize::from(runtime.note.lane)) {
       continue;
     }
     let error = (game.time - runtime.note.time) / game.rate - game.hit_offset;
@@ -174,7 +174,7 @@ fn press_lane(game: &mut Gameplay, lane: usize, key: KeyCode) {
 /// Fit mode: any key works, but held keys must keep the lanes' left-to-right order.
 fn press_fit(game: &mut Gameplay, key: KeyCode) {
   let Some((index, quality)) = best_note(game, |lane| fit_order_ok(&game.fit_refs, key, lane)) else { return };
-  let lane = game.notes[index].note.lane;
+  let lane = usize::from(game.notes[index].note.lane);
   game.fit_refs.retain(|&(held, _)| held != key);
   game.fit_refs.push((key, lane));
   start_note(game, index, quality, Some(key));

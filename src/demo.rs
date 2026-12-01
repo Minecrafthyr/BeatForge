@@ -5,6 +5,7 @@
 //! transients in several frequency ranges so every generated note kind shows up.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::analysis::analyze_with_progress;
 use crate::loader::{DECODE_RATE, LoadedMedia, MediaInfo};
@@ -24,7 +25,7 @@ pub fn demo_media(progress: &mut dyn FnMut(f32, &str)) -> LoadedMedia {
   LoadedMedia {
     info: MediaInfo { path: PathBuf::from("builtin://neon-pulse"), title: "Neon Pulse · 内置演示".into(), duration, audio_channels: 2, sample_rate: DECODE_RATE, has_video: false, width: 0, height: 0, fps: 0.0 },
     analysis,
-    stereo: samples.into(),
+    stereo: Arc::new(samples),
     balance_gain,
     hash,
     first_frame: None,
