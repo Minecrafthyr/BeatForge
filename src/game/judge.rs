@@ -131,7 +131,7 @@ pub(super) fn break_hold(game: &mut Gameplay, index: usize) {
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Broken { started: game.time };
   game.popup = Some(Popup::judgement(Judgement::Miss));
-  game.effects.push((lane, Judgement::Miss.color()));
+  game.effects.push((lane as u8, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }
 
@@ -152,7 +152,7 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   game.notes[index].state = NoteState::Pass { started, hit: true };
   game.popup = Some(Popup::judgement(Judgement::Perfect));
   let note = game.notes[index].note;
-  game.effects.push((usize::from(note.lane), Judgement::Perfect.color()));
+  game.effects.push((note.lane, Judgement::Perfect.color()));
   game.pass_sounds_pending.push(note.kind);
   check_restart_threshold(game, Judgement::Perfect);
 }
@@ -165,7 +165,7 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   game.stats.add(judgement);
   game.notes[index].state = NoteState::Done;
   game.popup = Some(Popup::judgement(judgement));
-  game.effects.push((lane, judgement.color()));
+  game.effects.push((lane as u8, judgement.color()));
   if judgement != Judgement::Miss {
     game.hit_sounds_pending.push(game.notes[index].note.kind);
   }
@@ -228,7 +228,7 @@ fn miss_note(game: &mut Gameplay, index: usize) {
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Done;
   game.popup = Some(Popup::judgement(Judgement::Miss));
-  game.effects.push((lane, Judgement::Miss.color()));
+  game.effects.push((lane as u8, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }
 

@@ -64,7 +64,7 @@ pub fn handle_keys(keys: Res<ButtonInput<KeyCode>>, mut game: ResMut<Gameplay>, 
     // they judge nothing: a hit sound only belongs to a note actually hit.
     for &key in keys.get_just_pressed() {
       let lane = feedback_lane(&game, key);
-      game.effects.push((lane, Judgement::Perfect.color()));
+      game.effects.push((lane as u8, Judgement::Perfect.color()));
     }
     return;
   }

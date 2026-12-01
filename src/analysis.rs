@@ -5,6 +5,7 @@
 //! here. All feature matrices are flat (`frame * BANDS + band`) to keep the
 //! per-channel allocation count low.
 
+use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -174,7 +175,7 @@ pub fn analyze_with_progress(samples: &[f32], channels: usize, sample_rate: u32,
   let frames = if total_frames < FFT_SIZE { 0 } else { (total_frames - FFT_SIZE) / HOP + 1 };
   let bands = fine_bands(sample_rate);
   let bins = band_bins(&bands, sample_rate);
-  let window: [f32; FFT_SIZE] = std::array::from_fn(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos());
+  let window: [f32; FFT_SIZE] = std::array::from_fn(|i| 0.5 - 0.5 * (TAU * i as f32 / FFT_SIZE as f32).cos());
 
   let mut planner = RealFftPlanner::new();
   let fft = planner.plan_fft_forward(FFT_SIZE);
@@ -392,9 +393,10 @@ pub fn waveform_peaks(samples: &[f32], channels: usize, buckets: usize) -> Vec<f
 
 #[cfg(test)]
 mod tests {
+
   use super::*;
 
-  fn tone(seconds: f32, sample_rate: u32, hz: f32) -> Vec<f32> { (0..(seconds * sample_rate as f32) as usize).map(|i| (std::f32::consts::TAU * hz * i as f32 / sample_rate as f32).sin() * 0.5).collect() }
+  fn tone(seconds: f32, sample_rate: u32, hz: f32) -> Vec<f32> { (0..(seconds * sample_rate as f32) as usize).map(|i| (TAU * hz * i as f32 / sample_rate as f32).sin() * 0.5).collect() }
 
   #[test]
   fn bands_cover_audio_range() {
@@ -442,8 +444,8 @@ mod tests {
     let mut samples = Vec::with_capacity(frames * 2);
     for frame in 0..frames {
       let t = frame as f32 / rate as f32;
-      let left = (std::f32::consts::TAU * 220.0 * t).sin() * 0.5;
-      let right = (std::f32::consts::TAU * 3_000.0 * t).sin() * 0.25;
+      let left = (TAU * 220.0 * t).sin() * 0.5;
+      let right = (TAU * 3_000.0 * t).sin() * 0.25;
       samples.extend([left, right]);
     }
     let analysis = analyze(&samples, 2, rate);

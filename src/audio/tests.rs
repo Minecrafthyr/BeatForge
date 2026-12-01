@@ -1,3 +1,5 @@
+use std::f32::consts::TAU;
+
 use super::*;
 
 fn constant(amplitude: f32, seconds: f32) -> Vec<f32> {
@@ -76,7 +78,7 @@ fn write_wav(path: &std::path::Path, channels: u16, rate: u32, seconds: f32) {
   bytes.extend(b"data");
   bytes.extend(data_len.to_le_bytes());
   for frame in 0..frames {
-    let sample = ((std::f32::consts::TAU * 440.0 * frame as f32 / rate as f32).sin() * 0.4 * i16::MAX as f32) as i16;
+    let sample = ((TAU * 440.0 * frame as f32 / rate as f32).sin() * 0.4 * i16::MAX as f32) as i16;
     for _ in 0..channels {
       bytes.extend(sample.to_le_bytes());
     }
@@ -158,7 +160,7 @@ fn resampling_keeps_the_duration_and_the_pitch() {
   let frames = source_rate / 4;
   let mut sine = Vec::with_capacity(frames as usize * 2);
   for frame in 0..frames {
-    let sample = (std::f32::consts::TAU * 440.0 * frame as f32 / source_rate as f32).sin() * 0.5;
+    let sample = (TAU * 440.0 * frame as f32 / source_rate as f32).sin() * 0.5;
     sine.extend([sample, sample]);
   }
   let resampled = resample(&sine, source_rate, 48_000).unwrap();
@@ -218,7 +220,7 @@ fn stretch_audio_preserves_pitch_while_changing_duration() {
   let rate = 48_000.0;
   let mut sine = vec![];
   for i in 0..(rate as usize * 2) {
-    let sample = (std::f32::consts::TAU * 440.0 * i as f32 / rate).sin() * 0.5;
+    let sample = (TAU * 440.0 * i as f32 / rate).sin() * 0.5;
     sine.extend([sample, sample]);
   }
   let stretched = stretch_audio(&sine, 2.0).unwrap();

@@ -4,6 +4,7 @@
 //! snare, hats, bass, pad and a pentatonic lead. It deliberately has strong
 //! transients in several frequency ranges so every generated note kind shows up.
 
+use std::f32::consts::TAU;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -120,7 +121,7 @@ fn add_kick(out: &mut [f32], start: f32, amp: f32) {
     let t = i as f32 / rate;
     let freq = 46.0 + 110.0 * (-t * 32.0).exp();
     let env = (-t * 7.0).exp();
-    let sample = (std::f32::consts::TAU * freq * t).sin() * env * amp;
+    let sample = (TAU * freq * t).sin() * env * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
   }
@@ -159,7 +160,7 @@ fn add_bass(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32) {
     }
     let t = i as f32 / rate;
     let env = (t * 40.0).min(1.0) * (-t * 3.2).exp();
-    let phase = std::f32::consts::TAU * freq * t;
+    let phase = TAU * freq * t;
     let sample = (phase.sin() * 0.8 + (phase * 2.0).sin() * 0.2) * env * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
@@ -177,8 +178,8 @@ fn add_lead(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32, pha
     }
     let t = i as f32 / rate;
     let env = (t * 90.0).min(1.0) * (-t * 4.5).exp();
-    let vibrato = 1.0 + 0.006 * (std::f32::consts::TAU * 5.2 * t + phase_offset).sin();
-    let phase = std::f32::consts::TAU * freq * vibrato * t;
+    let vibrato = 1.0 + 0.006 * (TAU * 5.2 * t + phase_offset).sin();
+    let phase = TAU * freq * vibrato * t;
     let sample = (phase.sin() * 0.75 + (phase * 3.0).sin() * 0.12) * env * amp;
     let pan = 0.35 + 0.3 * (phase_offset.cos() * 0.5 + 0.5);
     out[idx * 2] += sample * (1.3 - pan);
@@ -199,8 +200,8 @@ fn add_pad(out: &mut [f32], start: f32, duration: f32, root: f32, chord: [f32; 3
       }
       let t = i as f32 / rate;
       let env = (t * 2.0).min(1.0) * (1.0 - (t / duration.max(0.001)).clamp(0.0, 1.0)).sqrt();
-      let phase = std::f32::consts::TAU * freq * t;
-      let lfo = 0.9 + 0.1 * (std::f32::consts::TAU * 0.23 * t).sin();
+      let phase = TAU * freq * t;
+      let lfo = 0.9 + 0.1 * (TAU * 0.23 * t).sin();
       let sample = (phase.sin() + (phase * 2.0).sin() * 0.18) * env * amp * lfo;
       out[idx * 2] += sample * 0.9;
       out[idx * 2 + 1] += sample * 1.1;
@@ -221,7 +222,7 @@ fn add_riser(out: &mut [f32], start: f32, duration: f32) {
     let progress = t / duration.max(0.001);
     let freq = 220.0 * 2.0f32.powf(progress * 2.0);
     let env = progress * progress * 0.10;
-    let sample = (std::f32::consts::TAU * freq * t).sin() * env;
+    let sample = (TAU * freq * t).sin() * env;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
   }
@@ -238,7 +239,7 @@ fn add_tone(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32, dec
     }
     let t = i as f32 / rate;
     let env = (-t * decay).exp();
-    let sample = (std::f32::consts::TAU * freq * t).sin() * env * amp;
+    let sample = (TAU * freq * t).sin() * env * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
   }

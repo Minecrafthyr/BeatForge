@@ -18,6 +18,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn main() {
   let _profiler = dhat::Profiler::new_heap();
+
   let options = match parse_args() {
   Ok(options) => options,
   Err(message) => {

@@ -1,6 +1,8 @@
 //! Regression test: generated notes must line up with the audible onsets,
 //! not with the analyzer's frame indices.
 
+use std::f32::consts::TAU;
+
 use beatforge::config::Params;
 use beatforge::{analysis, chart};
 
@@ -17,7 +19,7 @@ fn click_track(seconds: f32, bpm: f32) -> Vec<f32> {
         break;
       }
       let x = i as f32 / rate;
-      let sample = ((std::f32::consts::TAU * 60.0 * x).sin() * (-x * 30.0).exp() * 0.8 + (std::f32::consts::TAU * 900.0 * x).sin() * (-x * 60.0).exp() * 0.4).clamp(-1.0, 1.0);
+      let sample = ((TAU * 60.0 * x).sin() * (-x * 30.0).exp() * 0.8 + (TAU * 900.0 * x).sin() * (-x * 60.0).exp() * 0.4).clamp(-1.0, 1.0);
       out[(start + i) * 2] += sample;
       out[(start + i) * 2 + 1] += sample;
     }

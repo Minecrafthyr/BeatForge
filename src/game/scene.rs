@@ -120,12 +120,12 @@ pub fn spawn_effects(mut commands: Commands, mut game: ResMut<Gameplay>, texture
   let lane_count = game.lanes.len();
   let lane_x: [f32; 8] = std::array::from_fn(|lane| game.lanes.get(lane).map_or(0.0, |lane| lane.x));
   for (lane, color) in game.effects.drain(..) {
-    if lane >= lane_count || style == HitEffect::Off {
+    if lane >= lane_count as u8 || style == HitEffect::Off {
       continue;
     }
     let ring = style == HitEffect::Ring;
     let (image, size, alpha, life) = if ring { (textures.ring.clone(), 96.0, 0.9, 0.42) } else { (textures.glow.clone(), 130.0, 0.75, 0.34) };
-    commands.spawn((Sprite { image, custom_size: Some(Vec2::splat(size)), color: color.with_alpha(alpha), ..default() }, Transform::from_xyz(lane_x[lane], JUDGE_Y, 6.0), Effect { life, max: life, color, ring }, GameEntity));
+    commands.spawn((Sprite { image, custom_size: Some(Vec2::splat(size)), color: color.with_alpha(alpha), ..default() }, Transform::from_xyz(lane_x[lane as usize], JUDGE_Y, 6.0), Effect { life, max: life, color, ring }, GameEntity));
   }
 }
 
@@ -338,14 +338,7 @@ pub fn update_video(
     return;
   }
   let (song_time, playing) = (game.time, clock_running(&game));
-  let area = projections
-    .iter()
-    .find_map(|projection| match projection {
-    Projection::Orthographic(ortho) => Some(ortho.area.size()),
-    _ => None,
-    })
-    .filter(|size| size.x > 1.0 && size.y > 1.0)
-    .unwrap_or(Vec2::new(1280.0, 800.0));
+  let area = projections.iter().find_map(|p| if let Projection::Orthographic(ortho) = p { Some(ortho.area.size()) } else { None }).filter(|size| size.x > 1.0 && size.y > 1.0).unwrap_or(Vec2::new(1280.0, 800.0));
   let max_edge = game.appearance.video_resolution.max_edge(screen.max_edge);
   video.update(&mut images, &mut sprites, area, game.appearance.background_fit, max_edge, song_time, playing, background.catching_up());
 }

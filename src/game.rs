@@ -220,7 +220,7 @@ pub struct Gameplay {
   pub lanes_per_channel: usize,
   pub stats: Stats,
   popup: Option<Popup>,
-  effects: Vec<(usize, Color)>,
+  effects: Vec<(u8, Color)>,
   /// Note kinds whose feedback is due this frame, one per judgement.
   hit_sounds_pending: Vec<NoteKind>,
   pass_sounds_pending: Vec<NoteKind>,
@@ -255,7 +255,7 @@ impl Gameplay {
       return;
     }
     self.popup = Some(Popup::judgement(Judgement::Perfect));
-    self.effects.push((lane, Judgement::Perfect.color()));
+    self.effects.push((lane as u8, Judgement::Perfect.color()));
     self.hit_sounds_pending.push(NoteKind::Hit);
   }
 
