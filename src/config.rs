@@ -373,7 +373,7 @@ pub struct Windows {
 pub const SETTINGS_VERSION: u32 = 6;
 
 /// How many previously opened files the "past charts" panel remembers.
-pub const RECENT_LIMIT: usize = 20;
+pub const RECENT_LIMIT: usize = 50;
 
 /// One media file that was opened before, with the content hash its chart
 /// presets and play history are stored under.

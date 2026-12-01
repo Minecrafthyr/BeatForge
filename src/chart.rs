@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use NoteKind::{Hit, Hold, Pass};
 
-use crate::analysis::{Analysis, BANDS, band_range, percentile};
+use crate::analysis::{Analysis, BANDS, ChannelBands, ChannelBandsRef, band_range, percentile};
 use crate::beat::{self, BeatGrid};
 use crate::config::{Params, channel_groups};
 
@@ -83,10 +83,7 @@ impl Chart {
 
 /// Feature matrices after joining source channels into `target` groups.
 struct Merged {
-  energy: Vec<f32>,
-  flux: Vec<f32>,
-  centroid: Vec<f32>,
-  rms: Vec<f32>,
+  channel_bands: ChannelBands,
   channels: usize,
   frames: usize,
 }
@@ -96,10 +93,8 @@ impl Merged {
     let groups = channel_groups(analysis.source_channels, target);
     let channels = groups.len();
     let frames = analysis.frames;
-    let mut energy = vec![0.0; channels * frames * BANDS];
-    let mut flux = vec![0.0; channels * frames * BANDS];
-    let mut centroid = vec![0.0; channels * frames];
-    let mut rms = vec![0.0; channels * frames];
+    let mut channel_bands = ChannelBands::new(channels * frames);
+    let ChannelBandsRef { energy, flux, centroid, rms } = channel_bands.disjoint_mut();
     for (group_index, group) in groups.iter().enumerate() {
       let scale = 1.0 / group.len().max(1) as f32;
       for frame in 0..frames {
@@ -115,16 +110,16 @@ impl Merged {
           energy[index] = e * scale;
           flux[index] = f * scale;
         }
-        let c = group.iter().map(|&s| analysis.channels[s].centroid_hz[frame]).sum::<f32>() * scale;
+        let c = group.iter().map(|&s| analysis.channels[s].centroid()[frame]).sum::<f32>() * scale;
         centroid[group_index * frames + frame] = c;
-        let loudness = group.iter().map(|&s| analysis.channels[s].rms[frame]).sum::<f32>() * scale;
+        let loudness = group.iter().map(|&s| analysis.channels[s].rms()[frame]).sum::<f32>() * scale;
         rms[group_index * frames + frame] = loudness;
       }
     }
-    Self { energy, flux, centroid, rms, channels, frames }
+    Self { channel_bands, channels, frames }
   }
 
-  fn rms_at(&self, channel: usize, frame: usize) -> f32 { self.rms[channel * self.frames + frame] }
+  fn rms_at(&self, channel: usize, frame: usize) -> f32 { self.channel_bands.rms()[channel * self.frames + frame] }
 
   /// Mean RMS in `[from, to)` frames for one analysis channel.
   fn mean_rms(&self, channel: usize, from: usize, to: usize) -> f32 {
@@ -134,7 +129,7 @@ impl Merged {
     if from >= to {
       return 0.0;
     }
-    self.rms[base + from..base + to].iter().sum::<f32>() / (to - from) as f32
+    self.channel_bands.rms()[base + from..base + to].iter().sum::<f32>() / (to - from) as f32
   }
 }
 
@@ -149,10 +144,10 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   }
 
   let merged = Merged::new(analysis, target);
-  let grid = beat::detect(&beat::envelope(&merged.flux, merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
+  let grid = beat::detect(&beat::envelope(&merged.channel_bands.flux(), merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
   chart.bpm = grid.bpm;
   let frequency = content_range(analysis);
-  let loudness_reference = percentile(merged.rms.iter().copied(), 0.90).max(1e-4);
+  let loudness_reference = percentile(merged.channel_bands.rms().iter().copied(), 0.90).max(1e-4);
   let loudness_window = (0.22 / analysis.hop_seconds).round().max(1.0) as usize;
   let mut candidates = vec![];
   for channel in 0..target {
@@ -181,7 +176,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
         frame,
         channel,
         strength,
-        centroid: merged.centroid[channel * merged.frames + frame],
+        centroid: merged.channel_bands.centroid()[channel * merged.frames + frame],
         loudness: merged.rms_at(channel, frame) / loudness_reference,
         before_loudness: before / loudness_reference,
         after_loudness: after / loudness_reference,
@@ -285,7 +280,7 @@ fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: B
     if note_times[first..].first().is_some_and(|note_time| (note_time - time).abs() < window) {
       continue;
     }
-    let centroid = merged.centroid[channel * merged.frames + frame];
+    let centroid = merged.channel_bands.centroid()[channel * merged.frames + frame];
     let lane = if pitch_ranks.is_empty() { lane_for(centroid, frequency, lane_count) } else { lane_for_rank(centroid, pitch_ranks, lane_count) };
     if inside_hold(&holds, lane, time) {
       continue;
@@ -459,7 +454,7 @@ fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: 
     }
     for (frame, weight) in weighted.iter_mut().enumerate().take(frames) {
       let row = base + frame * BANDS;
-      let sum: f32 = merged.flux[row + range.start..row + range.end].iter().sum();
+      let sum: f32 = merged.channel_bands.flux()[row + range.start..row + range.end].iter().sum();
       *weight += sum / range.len() as f32 * gain_band.gain;
     }
   }
@@ -480,7 +475,7 @@ fn channel_scores(analysis: &Analysis, merged: &Merged, channel: usize, params: 
   let mut scores = vec![0.0f32; frames];
   for frame in 0..frames {
     let row = base + frame * BANDS;
-    let passed: f32 = gates.iter().map(|(range, threshold)| smoothstep(*threshold, 1.0, merged.energy[row + range.start..row + range.end].iter().sum::<f32>() / range.len() as f32)).sum();
+    let passed: f32 = gates.iter().map(|(range, threshold)| smoothstep(*threshold, 1.0, merged.channel_bands.energy()[row + range.start..row + range.end].iter().sum::<f32>() / range.len() as f32)).sum();
     scores[frame] = weighted[frame] * (0.2 + 0.8 * passed / gates.len() as f32);
   }
   scores

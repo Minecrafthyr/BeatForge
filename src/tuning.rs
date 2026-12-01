@@ -13,7 +13,7 @@
 //! switch layers field by field, so a single manual tweak does not silently
 //! replace the rest of the inherited configuration.
 
-use std::collections::HashMap;
+use enum_map::EnumMap;
 
 use crate::app::{AppData, Appearance};
 use crate::config::Params;
@@ -41,15 +41,6 @@ impl Origin {
     }
   }
 
-  pub const fn short(self) -> &'static str {
-    match self {
-    Self::Default => "默认设置",
-    Self::DefaultChart => "默认谱面",
-    Self::Chart => "谱面设置",
-    Self::Manual => "手动设置",
-    }
-  }
-
   pub const fn description(self) -> &'static str {
     match self {
     Self::Default => "内置默认值",
@@ -69,7 +60,7 @@ pub struct Snapshot {
 
 macro_rules! snapshot_fields {
   ($($variant:ident => $group:ident . $field:ident),* $(,)?) => {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, enum_map::Enum)]
     pub enum Field { $($variant),* }
 
     impl Field {
@@ -185,7 +176,7 @@ impl Layers {
   }
 
   /// Guesses each option's layer by comparing the current values to the layers.
-  pub fn infer_origins(&self, params: &Params, appearance: &Appearance) -> HashMap<Field, Origin> {
+  pub fn infer_origins(&self, params: &Params, appearance: &Appearance) -> EnumMap<Field, Origin> {
     let current = Snapshot { params: params.clone(), appearance: appearance.clone() };
     Field::ALL
       .iter()
@@ -206,7 +197,7 @@ impl Layers {
 }
 
 impl AppData {
-  pub fn origin(&self, field: Field) -> Origin { self.origins.get(&field).copied().unwrap_or(Origin::Manual) }
+  pub fn origins(&self, field: Field) -> Origin { self.origins[field] }
 
   pub fn current_snapshot(&self) -> Snapshot { Snapshot { params: self.params.clone(), appearance: self.appearance.clone() } }
 
@@ -218,7 +209,7 @@ impl AppData {
   pub fn mark_manual(&mut self, field: Field) {
     let current = self.current_snapshot();
     field.copy(&current, &mut self.layers.manual);
-    self.origins.insert(field, Origin::Manual);
+    self.origins[field] = Origin::Manual;
     if field.affects_chart() {
       self.dirty = true;
     }
@@ -237,7 +228,7 @@ impl AppData {
     if field == Field::BackgroundPath {
       self.background_input.clone_from(&self.appearance.background_path);
     }
-    self.origins.insert(field, origin);
+    self.origins[field] = origin;
     if field.affects_chart() {
       self.dirty = true;
     }
@@ -260,11 +251,11 @@ impl AppData {
       if !field.in_difficulty_preset() {
         continue;
       }
-      if self.origin(field) == Origin::Manual {
+      if self.origins[field] == Origin::Manual {
         continue;
       }
       field.copy(&snapshot, &mut current);
-      self.origins.insert(field, Origin::DefaultChart);
+      self.origins[field] = Origin::DefaultChart;
     }
     self.params = current.params;
     self.appearance = current.appearance;
@@ -282,7 +273,7 @@ impl AppData {
     for &field in Field::ALL {
       if field.in_chart_setting() || field.in_difficulty_preset() {
         field.copy(&snapshot, &mut current);
-        self.origins.insert(field, Origin::DefaultChart);
+        self.origins[field] = Origin::DefaultChart;
       }
     }
     self.params = current.params;
@@ -316,7 +307,7 @@ mod tests {
     let mut data = fresh();
     data.params.volume = 0.4;
     data.mark_manual(Field::Volume);
-    assert_eq!(data.origin(Field::Volume), Origin::Manual);
+    assert_eq!(data.origins(Field::Volume), Origin::Manual);
     data.select_origin(Field::Volume, Origin::Default);
     assert_eq!(data.params.volume, Params::default().volume);
     data.select_origin(Field::Volume, Origin::Manual);
@@ -327,12 +318,12 @@ mod tests {
   fn difficulty_updates_automatic_fields_but_not_manual_ones() {
     let mut data = fresh();
     data.params.lanes_per_channel = 1;
-    data.origins.insert(Field::LanesPerChannel, Origin::Manual);
+    data.origins[Field::LanesPerChannel] = Origin::Manual;
     let density = data.params.density;
     data.set_difficulty(10);
     assert_eq!(data.params.lanes_per_channel, 1);
     assert!(data.params.density > density);
-    assert_eq!(data.origin(Field::Density), Origin::DefaultChart);
+    assert_eq!(data.origins(Field::Density), Origin::DefaultChart);
   }
 
   #[test]
@@ -342,13 +333,13 @@ mod tests {
     data.params.note_sounds.hit = Some(SoundChoice::Style(SoundStyle::Bell));
     data.params.note_sounds.pass = Some(SoundChoice::File { path: "tap.wav".into() });
     data.mark_manual(Field::NoteSounds);
-    assert_eq!(data.origin(Field::NoteSounds), Origin::Manual);
+    assert_eq!(data.origins(Field::NoteSounds), Origin::Manual);
     data.select_origin(Field::NoteSounds, Origin::Default);
     assert!(data.params.note_sounds.is_auto());
     data.select_origin(Field::NoteSounds, Origin::Manual);
     assert_eq!(data.params.note_sounds.hit, Some(SoundChoice::Style(SoundStyle::Bell)));
     assert!(!data.params.note_sounds.is_auto());
-    assert_eq!(data.origin(Field::SoundStyle), Origin::Default, "the global style keeps its own layer");
+    assert_eq!(data.origins(Field::SoundStyle), Origin::Default, "the global style keeps its own layer");
   }
 
   #[test]
@@ -356,7 +347,7 @@ mod tests {
     let mut data = fresh();
     data.params.note_volumes.set(NoteKind::Pass, 0.0);
     data.mark_manual(Field::NoteVolumes);
-    assert_eq!(data.origin(Field::NoteVolumes), Origin::Manual);
+    assert_eq!(data.origins(Field::NoteVolumes), Origin::Manual);
     data.select_origin(Field::NoteVolumes, Origin::Default);
     assert_eq!(data.params.note_volumes, NoteVolumes::UNITY);
     data.select_origin(Field::NoteVolumes, Origin::Manual);
@@ -391,8 +382,8 @@ mod tests {
     assert_eq!(data.params.merge_channels, 1);
     assert_eq!(data.params.lanes_per_channel, 3);
     assert_eq!(data.params.gain_bands.len(), 1);
-    assert_eq!(data.origin(Field::MergeChannels), Origin::Chart);
-    assert_eq!(data.origin(Field::Density), Origin::DefaultChart);
+    assert_eq!(data.origins(Field::MergeChannels), Origin::Chart);
+    assert_eq!(data.origins(Field::Density), Origin::DefaultChart);
     assert_eq!(data.appearance.note_colors.solid, Some([1.0, 0.0, 0.0]));
     assert_eq!(data.appearance.note_hit_colors.solid, Some([0.9, 0.1, 0.2]));
     assert_eq!(data.chart_name_input, "测试谱面");
@@ -403,11 +394,11 @@ mod tests {
     let mut data = fresh();
     data.open_song(0x1111_1111_1111_1111, "单声道", 1);
     assert_eq!(data.params.merge_channels, 1);
-    assert_eq!(data.origin(Field::MergeChannels), Origin::DefaultChart);
+    assert_eq!(data.origins(Field::MergeChannels), Origin::DefaultChart);
 
     data.open_song(0x2222_2222_2222_2222, "立体声", 2);
     assert_eq!(data.params.merge_channels, Params::default().merge_channels);
-    assert_eq!(data.origin(Field::MergeChannels), Origin::DefaultChart);
+    assert_eq!(data.origins(Field::MergeChannels), Origin::DefaultChart);
   }
 
   #[test]
@@ -417,7 +408,7 @@ mod tests {
     data.mark_manual(Field::MergeChannels);
     data.open_song(0x3333_3333_3333_3333, "立体声", 2);
     assert_eq!(data.params.merge_channels, 1);
-    assert_eq!(data.origin(Field::MergeChannels), Origin::Manual);
+    assert_eq!(data.origins(Field::MergeChannels), Origin::Manual);
   }
 
   #[test]
@@ -429,7 +420,7 @@ mod tests {
     assert_eq!(data.layers.chart, None);
     assert_eq!(data.chart_index, None);
     assert_eq!(data.params.merge_channels, Params::default().merge_channels);
-    assert_eq!(data.origin(Field::MergeChannels), Origin::DefaultChart);
+    assert_eq!(data.origins(Field::MergeChannels), Origin::DefaultChart);
   }
 
   #[test]

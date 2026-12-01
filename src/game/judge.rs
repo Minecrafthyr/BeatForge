@@ -83,13 +83,13 @@ pub fn resolve_notes(mut game: ResMut<Gameplay>) {
 fn pass_sources(game: &Gameplay, judge_time: f32) -> usize {
   match game.key_mode {
   Strict => 0,
-  Free => {
-    let recent = game.recent_presses.iter().any(|&(_, press_time)| judge_time - press_time <= game.windows.normal * game.rate);
-    if game.any_key_held() || recent { usize::MAX } else { 0 }
-  }
   Fit | Loose => {
     let recent = game.recent_presses.iter().filter(|&&(key, press_time)| !game.held_keys.contains(&key) && judge_time - press_time <= game.windows.normal * game.rate).count();
     game.held_keys.len() + recent
+  }
+  Free => {
+    let recent = game.recent_presses.iter().any(|&(_, press_time)| judge_time - press_time <= game.windows.normal * game.rate);
+    if game.any_key_held() || recent { usize::MAX } else { 0 }
   }
   }
 }
@@ -103,7 +103,6 @@ fn pass_ready(game: &Gameplay, lane: usize, lane_pressed: bool, judge_time: f32,
     let recent = judge_time - game.lanes[lane].last_press <= game.windows.normal * game.rate;
     lane_pressed || recent
   }
-  Free => *credits > 0,
   Fit | Loose => {
     if *credits == 0 {
       return false;
@@ -111,6 +110,7 @@ fn pass_ready(game: &Gameplay, lane: usize, lane_pressed: bool, judge_time: f32,
     *credits -= 1;
     true
   }
+  Free => *credits > 0,
   }
 }
 

@@ -35,28 +35,30 @@ fn legacy_lane_color_arrays_still_deserialize() {
 
 #[test]
 fn note_kind_solid_color_overrides_per_lane_colors() {
+  use crate::chart::NoteKind::*;
   let mut appearance = Appearance::default();
-  let lane_color = appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit);
+  let lane_color = appearance.effective_note_color(2, 4, Hit);
   appearance.note_hit_colors.solid = Some([0.9, 0.1, 0.2]);
-  assert_eq!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
-  assert_ne!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), lane_color);
-  assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Pass), appearance.note_color(0, 4));
+  assert_eq!(appearance.effective_note_color(2, 4, Hit), [0.9, 0.1, 0.2]);
+  assert_ne!(appearance.effective_note_color(2, 4, Hit), lane_color);
+  assert_eq!(appearance.effective_note_color(0, 4, Pass), appearance.note_color(0, 4));
   appearance.note_hit_colors.clear();
-  assert_eq!(appearance.effective_note_color(2, 4, crate::chart::NoteKind::Hit), lane_color);
+  assert_eq!(appearance.effective_note_color(2, 4, Hit), lane_color);
 }
 
 #[test]
 fn note_kind_and_lane_colors_compose_per_note() {
+  use crate::chart::NoteKind::*;
   let mut appearance = Appearance::default();
   appearance.note_colors.set_override(1, [0.1, 0.2, 0.3]);
   appearance.note_hit_colors.solid = Some([0.9, 0.1, 0.2]);
   appearance.note_hold_colors.set_override(1, [0.3, 0.9, 0.4]);
   // Hit is solid everywhere, hold is custom only in lane 1, pass follows lanes.
-  assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
-  assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Hit), [0.9, 0.1, 0.2]);
-  assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Hold), [0.3, 0.9, 0.4]);
-  assert_eq!(appearance.effective_note_color(1, 4, crate::chart::NoteKind::Pass), [0.1, 0.2, 0.3]);
-  assert_eq!(appearance.effective_note_color(0, 4, crate::chart::NoteKind::Hold), appearance.note_color(0, 4));
+  assert_eq!(appearance.effective_note_color(0, 4, Hit), [0.9, 0.1, 0.2]);
+  assert_eq!(appearance.effective_note_color(1, 4, Hit), [0.9, 0.1, 0.2]);
+  assert_eq!(appearance.effective_note_color(1, 4, Hold), [0.3, 0.9, 0.4]);
+  assert_eq!(appearance.effective_note_color(1, 4, Pass), [0.1, 0.2, 0.3]);
+  assert_eq!(appearance.effective_note_color(0, 4, Hold), appearance.note_color(0, 4));
 }
 
 #[test]

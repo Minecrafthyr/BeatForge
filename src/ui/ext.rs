@@ -116,8 +116,8 @@ impl UiExt for egui::Ui {
 
   fn source_chip(&mut self, data: &mut AppData, field: Field) -> bool {
     let ui = self;
-    let current = data.origin(field);
-    let label = egui::RichText::new(current.short()).size(9.5).color(origin_color(current));
+    let current = data.origins(field);
+    let label = egui::RichText::new(current.label()).size(9.5).color(origin_color(current));
     let has_chart = data.layers.chart.is_some();
     let mut switched = false;
     let response = ui.menu_button(label, |ui| {
@@ -390,8 +390,8 @@ impl UiExt for egui::Ui {
       if response.clicked() {
         data.params.gain_bands.clone_from(&data.layers.default_chart.params.gain_bands);
         data.params.gate_bands.clone_from(&data.layers.default_chart.params.gate_bands);
-        data.origins.insert(Field::GainBands, Origin::DefaultChart);
-        data.origins.insert(Field::GateBands, Origin::DefaultChart);
+        data.origins[Field::GainBands] = Origin::DefaultChart;
+        data.origins[Field::GateBands] = Origin::DefaultChart;
         data.dirty = true;
         chart_changed = true;
       }

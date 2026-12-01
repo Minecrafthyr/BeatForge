@@ -272,7 +272,7 @@ impl AppData {
   /// by hand, it is taken from the default chart again so a mono track's
   /// automatic clamp to 1 does not stick as a manual value on the next song.
   pub fn open_song(&mut self, hash: u64, title: &str, source_channels: usize) {
-    let manual_merge = self.origin(Field::MergeChannels) == Origin::Manual;
+    let manual_merge = self.origins[Field::MergeChannels] == Origin::Manual;
     self.song_hash = Some(hash);
     self.song = load_song(hash);
     self.chart_index = None;
@@ -288,7 +288,7 @@ impl AppData {
     self.layers.manual = self.current_snapshot();
     self.infer_origins();
     if !manual_merge {
-      self.origins.insert(Field::MergeChannels, Origin::DefaultChart);
+      self.origins[Field::MergeChannels] = Origin::DefaultChart;
     }
   }
 
@@ -350,9 +350,9 @@ impl AppData {
     let mut snapshot = self.layers.default_chart.clone();
     setting.apply(&mut snapshot.params, &mut snapshot.appearance, audio_only);
     self.layers.chart = Some(snapshot);
-    for &field in Field::ALL {
+    for (field, value) in &mut self.origins {
       if field.in_chart_setting() && (audio_only || field != Field::BackgroundPath) {
-        self.origins.insert(field, Origin::Chart);
+        *value = Origin::Chart;
       }
     }
     self.persist_song();
@@ -375,11 +375,11 @@ impl AppData {
     for &field in Field::ALL {
       if field.in_difficulty_preset() {
         field.copy(&self.layers.default_chart, &mut current);
-        self.origins.insert(field, Origin::DefaultChart);
+        self.origins[field] = Origin::DefaultChart;
       }
       if field.in_chart_setting() && (audio_only || field != Field::BackgroundPath) {
         field.copy(&snapshot, &mut current);
-        self.origins.insert(field, Origin::Chart);
+        self.origins[field] = Origin::Chart;
       }
     }
     self.params = current.params;

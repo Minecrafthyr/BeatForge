@@ -26,6 +26,7 @@ impl MissingCache {
     if !stale {
       return;
     }
+
     self.paths.clear();
     self.paths.extend(entries.iter().map(|entry| entry.path.clone()));
     self.missing.clear();

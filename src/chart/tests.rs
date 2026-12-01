@@ -1,11 +1,10 @@
 use super::*;
-use crate::analysis::{ChannelBands, fine_bands};
+use crate::analysis::{ChannelBands, ChannelBandsRef, fine_bands};
 
 fn synthetic() -> Analysis {
   let frames = 240;
-  let mut energy = vec![0.0; frames * BANDS];
-  let mut flux = vec![0.0; frames * BANDS];
-  let mut centroid = vec![0.0; frames];
+  let mut c = ChannelBands::new(frames);
+  let ChannelBandsRef { energy, flux, centroid, .. } = c.disjoint_mut();
   for frame in (5..frames).step_by(12) {
     for band in 0..8 {
       energy[frame * BANDS + band] = 0.9;
@@ -20,17 +19,7 @@ fn synthetic() -> Analysis {
     }
     centroid[frame] = 2_000.0;
   }
-  Analysis {
-    sample_rate: 48_000,
-    source_channels: 1,
-    frames,
-    hop_seconds: 512.0 / 48_000.0,
-    frame_offset: 2048.0 / 96_000.0,
-    duration: 4.0,
-    bands: fine_bands(48_000),
-    channels: vec![ChannelBands { energy, flux, centroid_hz: centroid, rms: vec![0.2; frames] }],
-    waveform: vec![0.2; 64],
-  }
+  Analysis { sample_rate: 48_000, source_channels: 1, frames, hop_seconds: 512.0 / 48_000.0, frame_offset: 2048.0 / 96_000.0, duration: 4.0, bands: fine_bands(48_000), channels: vec![c], waveform: vec![0.2; 64] }
 }
 
 #[test]
@@ -156,7 +145,7 @@ fn notes_land_on_the_detected_beat_grid() {
   let analysis = synthetic();
   let params = Params::default();
   let merged = Merged::new(&analysis, 1);
-  let grid = beat::detect(&beat::envelope(&merged.flux, merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
+  let grid = beat::detect(&beat::envelope(&merged.channel_bands.flux(), merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
   let mut params = params;
   params.merge_channels = 1;
   params.lanes_per_channel = 2;

@@ -9,13 +9,13 @@ mod window;
 mod tests;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
 
 pub use appearance::*;
 use bevy::prelude::*;
+use enum_map::EnumMap;
 pub use loading::*;
 use loading::{LoadJob, LoadMsg, spawn_job};
 pub use panels::*;
@@ -95,7 +95,7 @@ pub struct AppData {
   /// settings panels.
   pub recent_notice: Option<String>,
   pub layers: Layers,
-  pub origins: HashMap<Field, Origin>,
+  pub origins: EnumMap<Field, Origin>,
   load: Option<LoadJob>,
 }
 
@@ -326,9 +326,8 @@ impl AppData {
     self.chart_name_input = next_chart_name(&self.song.charts);
     self.refresh_default_chart();
     self.layers.manual = self.current_snapshot();
-    self.origins.clear();
-    for &field in Field::ALL {
-      self.origins.insert(field, Origin::Default);
+    for field in self.origins.values_mut() {
+      *field = Origin::Default;
     }
     self.background_input.clone_from(&self.appearance.background_path);
     self.dirty = true;
