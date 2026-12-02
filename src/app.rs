@@ -23,7 +23,7 @@ pub use panels::*;
 pub use window::*;
 
 use crate::chart;
-use crate::config::{Params, RecentSong};
+use crate::config::{Params, RecentSong, Settings, load_settings};
 use crate::demo::demo_media;
 use crate::loader::{LoadedMedia, load};
 use crate::song::{SongData, next_chart_name};
@@ -105,7 +105,7 @@ pub struct AppData {
 
 impl AppData {
   pub fn new(options: &StartOptions) -> Self {
-    let crate::config::Settings { params, appearance, songs, .. } = crate::config::load_settings().unwrap_or_default();
+    let Settings { params, appearance, songs, .. } = load_settings().unwrap_or_default();
     let layers = Layers::new(&params, &appearance);
     let origins = layers.infer_origins(&params, &appearance);
     let mut data = Self {

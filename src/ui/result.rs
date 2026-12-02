@@ -179,7 +179,6 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
       ui.hint("还没有打开过可重新载入的文件。载入音频或视频后会自动记录在这里。");
       ui.add_space(10.0);
     } else {
-      let mut when = String::new();
       egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, true]).scroll_bar_visibility(AlwaysVisible).show(ui, |ui| {
         for (index, entry) in entries.iter().enumerate() {
           let is_selected = selected == Some(index);
@@ -198,8 +197,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
               ui.label(egui::RichText::new("当前").size(10.0).strong().color(ACCENT));
             }
             ui.label(egui::RichText::new(format!("#{:016x}", entry.hash)).size(10.0).color(MUTED));
-            entry.when_into(&mut when);
-            ui.label(egui::RichText::new(&when).size(10.0).color(MUTED));
+            ui.label(egui::RichText::new(entry.when()).size(10.0).color(MUTED));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
               if ui.small_button("删除").clicked() {
                 panel.confirm_delete = Some(index);
@@ -300,7 +298,7 @@ pub fn recent_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut pane
   }
   if let Some(index) = remove {
     data.remove_recent(index);
-    panel.selected = if data.songs.is_empty() { None } else { Some(index.min(data.songs.len() - 1)) };
+    panel.selected = (!data.songs.is_empty()).then_some(index.min(data.songs.len() - 1));
     panel.error = None;
   }
   if let Some(index) = details

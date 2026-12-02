@@ -257,12 +257,9 @@ impl PlayRecord {
   /// Local `MM-DD HH:MM` label, falling back to a dash for pre-epoch times.
   pub fn when(&self) -> String {
     let mut out = String::new();
-    self.when_into(&mut out);
+    crate::config::write_local_timestamp(self.timestamp, &mut out);
     out
   }
-
-  /// Writes [`PlayRecord::when`] into an existing buffer.
-  pub fn when_into(&self, out: &mut String) { crate::config::write_local_timestamp(self.timestamp, out); }
 }
 
 impl AppData {
