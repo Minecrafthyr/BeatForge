@@ -62,18 +62,42 @@ pub(super) fn spawn_notes(commands: &mut Commands, textures: &Textures, chart: &
   }
 }
 
+/// Distance every HUD corner label keeps from the window edge, as a fraction
+/// of the visible camera area, so the inset scales with the window.
+pub const HUD_EDGE_MARGIN: f32 = 0.03;
+/// Camera area assumed while spawning; `update_hud` repositions the labels from
+/// the real projection area on every frame.
+const HUD_REFERENCE_AREA: Vec2 = Vec2::new(1280.0, 800.0);
+/// Vertical gap between the score and accuracy labels.
+const HUD_ACCURACY_GAP: f32 = 34.0;
+/// Vertical gap between the progress and FPS labels.
+const HUD_FPS_GAP: f32 = 22.0;
+
+/// Inset corner coordinates `(left, right, top, bottom)` of the HUD for a
+/// camera area, in the world units the HUD text lives in.
+fn hud_corners(area: Vec2) -> (f32, f32, f32, f32) {
+  let half = area * 0.5;
+  let margin = area * HUD_EDGE_MARGIN;
+  (-half.x + margin.x, half.x - margin.x, half.y - margin.y, -half.y + margin.y)
+}
+
 pub(super) fn spawn_hud(commands: &mut Commands, font: &UiFont) {
-  text_hud(commands, font, HudScore, "SCORE 0000000", 22.0, -600.0, 340.0, Color::srgb(0.96, 0.94, 0.86), Anchor::CENTER_LEFT);
-  text_hud(commands, font, HudAccuracy, "100.00%", 16.0, -600.0, 312.0, Color::srgb(0.7, 0.82, 0.95), Anchor::CENTER_LEFT);
-  text_hud(commands, font, HudCombo, "", 58.0, -600.0, 40.0, Color::WHITE, Anchor::CENTER_LEFT);
-  text_hud(commands, font, ComboLabel, "COMBO", 14.0, -600.0, 2.0, Color::srgba(0.7, 0.8, 0.95, 0.55), Anchor::CENTER_LEFT);
+  // Every HUD field is anchored to a screen corner: score/accuracy to the
+  // top-left, combo to the left-middle, progress/FPS to the bottom-right. The
+  // spawn position uses the reference area; `update_hud` keeps the labels at
+  // the 3% edge margin of the area the camera actually shows.
+  let (left, right, top, bottom) = hud_corners(HUD_REFERENCE_AREA);
+  text_hud(commands, font, HudScore, "SCORE 0000000", 22.0, left, top, Color::srgb(0.96, 0.94, 0.86), Anchor::TOP_LEFT);
+  text_hud(commands, font, HudAccuracy, "100.00%", 16.0, left, top - HUD_ACCURACY_GAP, Color::srgb(0.7, 0.82, 0.95), Anchor::TOP_LEFT);
+  text_hud(commands, font, HudCombo, "", 58.0, left, 40.0, Color::WHITE, Anchor::CENTER_LEFT);
+  text_hud(commands, font, ComboLabel, "COMBO", 14.0, left, 2.0, Color::srgba(0.7, 0.8, 0.95, 0.55), Anchor::CENTER_LEFT);
   text_hud(commands, font, HudCountdown, "", 84.0, 0.0, 30.0, Color::srgba(0.85, 0.95, 1.0, 0.9), Anchor::CENTER);
-  text_hud(commands, font, HudProgress, "0.0s", 14.0, 600.0, -360.0, Color::srgba(0.6, 0.68, 0.82, 0.7), Anchor::CENTER_RIGHT);
-  text_hud(commands, font, HudFps, "60 FPS", 12.5, 600.0, -338.0, Color::srgba(0.6, 0.68, 0.82, 0.65), Anchor::CENTER_RIGHT);
+  text_hud(commands, font, HudProgress, "0.0s", 14.0, right, bottom, Color::srgba(0.6, 0.68, 0.82, 0.7), Anchor::BOTTOM_RIGHT);
+  text_hud(commands, font, HudFps, "60 FPS", 12.5, right, bottom + HUD_FPS_GAP, Color::srgba(0.6, 0.68, 0.82, 0.65), Anchor::BOTTOM_RIGHT);
 }
 
 #[derive(Component)]
-struct ComboLabel;
+pub struct ComboLabel;
 #[derive(Component)]
 pub struct LaneKeyLabel(usize);
 
@@ -231,9 +255,23 @@ pub fn update_notes(mut commands: Commands, game: Res<Gameplay>, mut notes: Quer
 }
 
 pub fn update_hud(
-  time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>,
+  time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>, projections: Query<&Projection, With<Camera2d>>,
   mut hud: Query<
-    (Entity, &mut Text2d, &mut TextColor, Option<&HudScore>, Option<&HudAccuracy>, Option<&HudCombo>, Option<&HudCountdown>, Option<&HudProgress>, Option<&HudFps>, Option<&LaneKeyLabel>, Option<&mut TextBackgroundColor>),
+    (
+      Entity,
+      &mut Text2d,
+      &mut TextColor,
+      &mut Transform,
+      Option<&HudScore>,
+      Option<&HudAccuracy>,
+      Option<&HudCombo>,
+      Option<&ComboLabel>,
+      Option<&HudCountdown>,
+      Option<&HudProgress>,
+      Option<&HudFps>,
+      Option<&LaneKeyLabel>,
+      Option<&mut TextBackgroundColor>,
+    ),
     Without<HudShadow>,
   >,
   mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>, mut parents: Local<HashMap<Entity, f32>>, mut value: Local<String>,
@@ -246,9 +284,20 @@ pub fn update_hud(
   }
   let intro = game.intro_alpha();
   parents.clear();
+  // The window can be resized or use an aspect ratio other than the reference
+  // one, so re-anchor the corner labels to the area the camera actually shows.
+  let area = projections
+    .iter()
+    .find_map(|projection| match projection {
+    Projection::Orthographic(ortho) => Some(ortho.area.size()),
+    _ => None,
+    })
+    .filter(|size| size.x > 1.0 && size.y > 1.0)
+    .unwrap_or(HUD_REFERENCE_AREA);
+  let (left, right, top, bottom) = hud_corners(area);
   // One scratch string is reused for every HUD field; `Text2d` keeps its own
   // allocation and is only rewritten when the formatted value changes.
-  for (entity, mut text, mut color, score, accuracy, combo, countdown, progress, fps_marker, key, background) in &mut hud {
+  for (entity, mut text, mut color, mut transform, score, accuracy, combo, combo_label, countdown, progress, fps_marker, key, background) in &mut hud {
     value.clear();
     if score.is_some() {
       _ = write!(value, "SCORE {:07}", game.stats.score);
@@ -258,6 +307,8 @@ pub fn update_hud(
       if game.stats.combo >= 1 {
         _ = write!(value, "{}", game.stats.combo);
       }
+    } else if combo_label.is_some() {
+      value.push_str("COMBO");
     } else if countdown.is_some() {
       if game.resuming {
         _ = write!(value, "{}", game.resume_countdown.max(0.0).ceil() as i32);
@@ -275,6 +326,17 @@ pub fn update_hud(
       set_hud_alpha(&mut color, if game.appearance.show_key_labels { 0.65 * intro } else { 0.0 });
     }
     set_hud_text(&mut text, &value);
+    if score.is_some() {
+      set_hud_position(&mut transform, left, top);
+    } else if accuracy.is_some() {
+      set_hud_position(&mut transform, left, top - HUD_ACCURACY_GAP);
+    } else if combo.is_some() || combo_label.is_some() {
+      set_hud_x(&mut transform, left);
+    } else if progress.is_some() {
+      set_hud_position(&mut transform, right, bottom);
+    } else if fps_marker.is_some() {
+      set_hud_position(&mut transform, right, bottom + HUD_FPS_GAP);
+    }
     let alpha = color.0.alpha();
     if let Some(mut background) = background {
       let background_alpha = if game.appearance.text_contrast == TextContrast::Background { game.appearance.text_background_alpha * alpha } else { 0.0 };
@@ -299,6 +361,20 @@ fn set_hud_text(text: &mut Text2d, value: &str) {
   if text.0 != value {
     text.0.clear();
     text.0.push_str(value);
+  }
+}
+
+/// Avoids touching `Transform` change detection when the corner did not move.
+fn set_hud_position(transform: &mut Transform, x: f32, y: f32) {
+  if transform.translation.x != x || transform.translation.y != y {
+    transform.translation.x = x;
+    transform.translation.y = y;
+  }
+}
+
+fn set_hud_x(transform: &mut Transform, x: f32) {
+  if transform.translation.x != x {
+    transform.translation.x = x;
   }
 }
 

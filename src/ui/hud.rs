@@ -10,7 +10,7 @@ use super::widgets::open_preview;
 use crate::app::{AppData, PreviewPanel, Screen, SettingsPanel};
 use crate::audio::AudioEngine;
 use crate::difficulty;
-use crate::game::{Gameplay, begin_resume};
+use crate::game::{Gameplay, HUD_EDGE_MARGIN, begin_resume};
 
 pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Option<Res<AppData>>, settings: Res<SettingsPanel>) {
   let (Some(game), Some(data)) = (game, data) else { return };
@@ -32,7 +32,11 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, data: Op
     // tinting it with the panel color, which can vanish over dark video.
     let title_color = egui::Color32::from_rgba_unmultiplied(246, 248, 255, (230.0 * intro) as u8);
     let sub_color = egui::Color32::from_rgba_unmultiplied(224, 232, 248, (185.0 * intro) as u8);
-    egui::Area::new(egui::Id::new("game-static")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-30.0, 26.0)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
+    // The screen info sits one shared HUD edge margin away from the top-right
+    // corner, matching the world-space HUD inset.
+    let screen = ctx.content_rect();
+    let margin = egui::vec2(screen.width(), screen.height()) * HUD_EDGE_MARGIN;
+    egui::Area::new(egui::Id::new("game-static")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-margin.x, margin.y)).order(egui::Order::Foreground).interactable(false).show(ctx, |ui| {
       ui.set_width(260.0);
       ui.with_layout(egui::Layout::top_down(egui::Align::RIGHT), |ui| {
         ui.contrast_text(&game.title, 12.5, title_color, &game.appearance);

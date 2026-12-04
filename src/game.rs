@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 pub use controls::handle_keys;
 pub use judge::{expire_broken, judge_autoplay, play_hit_sounds, resolve_notes};
-pub use scene::{pump_video, spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_hud, update_notes, update_video};
+pub use scene::{HUD_EDGE_MARGIN, pump_video, spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_hud, update_notes, update_video};
 use scene::{spawn_arena, spawn_hud, spawn_notes};
 
 use crate::app::{AppData, Appearance, BackgroundState, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions};
