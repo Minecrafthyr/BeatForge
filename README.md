@@ -13,6 +13,10 @@
 cargo run --release
 ```
 
+环境变量
+- 耗时分析：`BEATFORGE_PROFILE=1`
+- DHAT内存分析：`BEATFORGE_DHAT=1`
+
 ## 亮点
 
 - 谱面自动生成，任意文件即时游玩。

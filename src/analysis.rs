@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 
@@ -303,15 +303,15 @@ fn analyze_chunk(fft: &dyn RealToComplex<f32>, samples: &[f32], channels: usize,
   let mut scratch = vec![Complex::default(); fft.get_scratch_len()];
   for local in 0..rms.len() {
     let start = (first_frame + local) * HOP;
-    let sum_sq: f32 = buffer
-      .par_iter_mut()
-      .enumerate()
-      .map(|(i, slot)| {
-        let sample = samples[(start + i) * channels + channel];
-        *slot = sample * window[i];
-        sample * sample
-      })
-      .sum();
+    // Each chunk already runs on its own worker thread. A nested rayon pass
+    // would hand 2048 elements to the pool for every frame, paying far more in
+    // scheduling than the window multiply and sum cost sequentially.
+    let mut sum_sq = 0.0;
+    for (i, slot) in buffer.iter_mut().enumerate() {
+      let sample = samples[(start + i) * channels + channel];
+      *slot = sample * window[i];
+      sum_sq = sample.mul_add(sample, sum_sq);
+    }
     fft.process_with_scratch(&mut buffer, &mut spectrum, &mut scratch).expect("analysis FFT buffers have the planned lengths");
     rms[local] = (sum_sq / FFT_SIZE as f32).sqrt();
 

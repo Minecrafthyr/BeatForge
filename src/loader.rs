@@ -8,10 +8,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, analyze_with_progress};
+use crate::timing::{StageTimer, StageTimings};
 use crate::video::{VideoFrame, VideoSize, preload_first_frame};
 
 pub const DECODE_RATE: u32 = 48_000;
@@ -42,6 +44,8 @@ pub struct LoadedMedia {
   /// First video frame, decoded while loading so the gameplay scene can show a
   /// complete picture on its first rendered frame.
   pub first_frame: Option<VideoFrame>,
+  /// Point timings for the loading stages, shown as a breakdown in the UI.
+  pub timings: StageTimings,
 }
 
 impl LoadedMedia {
@@ -157,7 +161,7 @@ pub fn decode_audio(path: &Path, channels: usize, duration: f32) -> Result<Vec<f
     text
   });
 
-  let mut samples = Vec::with_capacity((duration.clamp(0.0, 3600.0) * DECODE_RATE as f32 * channels as f32) as usize);
+  let mut samples = Vec::with_capacity((duration.clamp(0.0, 7200.0) * DECODE_RATE as f32 * channels as f32) as usize);
   let mut pending = Vec::with_capacity(64 * 1024 + 3);
   let mut buffer = [0u8; 64 * 1024];
   loop {
@@ -230,7 +234,13 @@ pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<Vec<f32>> {
     samples.truncate(frames * 2);
   }
   }
-  samples.shrink_to_fit();
+  // Decoded buffers are often only a few frames short of the capacity reserved
+  // from the container duration. Shrinking that difference would copy the whole
+  // track for no meaningful memory win; only a genuinely oversized buffer
+  // (e.g. a downmixed surround track) is worth a reallocation.
+  if samples.capacity() > samples.len() + samples.len() / 4 + 4096 {
+    samples.shrink_to_fit();
+  }
   Arc::new(samples)
 }
 
@@ -243,31 +253,52 @@ pub fn to_stereo(mut samples: Vec<f32>, channels: usize) -> Arc<Vec<f32>> {
 /// them on every path, including a probe or decode error, so no worker outlives
 /// the load.
 pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: bool) -> Result<Box<LoadedMedia>, String> {
+  let mut timer = StageTimer::start();
   progress(0.01, "计算文件哈希…");
-  let (hash, info, samples, first_frame) = std::thread::scope(|scope| -> Result<_, String> {
-    let hash = scope.spawn(|| crate::song::hash_file(path));
+  let (hash, hash_time, info, probe_time, samples, decode_time, first_frame, frame_time) = std::thread::scope(|scope| -> Result<_, String> {
+    let hash = scope.spawn(|| {
+      let started = Instant::now();
+      let result = crate::song::hash_file(path);
+      (result, started.elapsed())
+    });
     progress(0.02, "读取媒体信息…");
+    let probe_started = Instant::now();
     let info = probe(path)?;
+    let probe_time = probe_started.elapsed();
     let frame = (info.has_video && info.width > 0 && info.height > 0).then(|| {
       let size = VideoSize::new(info.width, info.height);
-      scope.spawn(move || preload_first_frame(path, size, hardware_decode))
+      scope.spawn(move || {
+        let started = Instant::now();
+        let frame = preload_first_frame(path, size, hardware_decode);
+        (frame, started.elapsed())
+      })
     });
     progress(0.06, if info.has_video { "解码音频与视频首帧…" } else { "解码音频…" });
+    let decode_started = Instant::now();
     let samples = decode_audio(path, usize::from(info.audio_channels), info.duration)?;
-    let first_frame = frame.and_then(|handle| handle.join().ok()).flatten();
-    let hash = hash.join().map_err(|_| "计算文件哈希线程异常结束".to_string())??;
-    Ok((hash, info, samples, first_frame))
+    let decode_time = decode_started.elapsed();
+    let (first_frame, frame_time) = frame.and_then(|handle| handle.join().ok()).unwrap_or((None, Duration::ZERO));
+    let (hash, hash_time) = hash.join().map_err(|_| "计算文件哈希线程异常结束".to_string())?;
+    let hash = hash?;
+    Ok((hash, hash_time, info, probe_time, samples, decode_time, first_frame, frame_time))
   })?;
+  timer.push("探测", probe_time);
+  timer.push("音频解码", decode_time);
+  timer.push("文件哈希", hash_time);
+  if info.has_video {
+    timer.push("视频首帧", frame_time);
+  }
   progress(0.2, "分析频谱…");
-  let mut analysis_progress = |p: f32| progress(0.2 + p * 0.65, "分析频谱…");
-  let analysis = analyze_with_progress(&samples, usize::from(info.audio_channels), DECODE_RATE, &mut analysis_progress);
+  let mut analysis_progress = |p: f32| progress(0.2 + p * 0.7, "分析频谱…");
+  let analysis = timer.time("频谱分析", || analyze_with_progress(&samples, usize::from(info.audio_channels), DECODE_RATE, &mut analysis_progress));
 
-  progress(0.9, "混合声道…");
-  let stereo = to_stereo(samples, usize::from(info.audio_channels));
+  progress(0.925, "混合声道…");
+  let stereo = timer.time("声道混合", || to_stereo(samples, usize::from(info.audio_channels)));
   progress(0.95, "响度均衡…");
-  let balance_gain = crate::audio::balance_gain(&stereo);
+  let balance_gain = timer.time("响度均衡", || crate::audio::balance_gain(&stereo));
   progress(1.0, "就绪");
-  Ok(Box::new(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame }))
+  let timings = timer.finish();
+  Ok(Box::new(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame, timings }))
 }
 
 #[cfg(test)]

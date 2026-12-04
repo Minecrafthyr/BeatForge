@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::mpsc::TryRecvError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use appearance::*;
 use bevy::prelude::*;
@@ -284,16 +284,30 @@ impl AppData {
         self.progress = 1.0;
         self.load_time = Some(elapsed);
         match result {
-        Ok(media) => {
+        Ok(mut media) => {
           self.error = None;
           let hash = media.hash;
+          let mut timings = std::mem::take(&mut media.timings);
+          let started = Instant::now();
           self.open_song(hash, &media.info.title, usize::from(media.info.audio_channels));
           self.note_recent(&media.info.path, hash);
+          let song_time = started.elapsed();
+          timings.push("曲目数据", song_time);
           self.status.clear();
           let name = self.song_name().to_owned();
           _ = write!(self.status, "已载入：{name}");
           self.media = Some(media);
+          let started = Instant::now();
           self.regenerate();
+          let chart_time = started.elapsed();
+          timings.push("谱面生成", chart_time);
+          self.load_time = Some(elapsed + song_time + chart_time);
+          if std::env::var_os("BEATFORGE_PROFILE").is_some() {
+            eprintln!("载入耗时 {:.3} 秒：{}", self.load_time.unwrap_or_default().as_secs_f32(), timings.summary());
+          }
+          if let Some(media) = &mut self.media {
+            media.timings = timings;
+          }
         }
         Err(error) => {
           self.error = Some(error);

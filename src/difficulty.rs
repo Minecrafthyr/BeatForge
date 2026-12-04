@@ -3,6 +3,7 @@
 //! Moving the difficulty resets every automatic parameter. Manual parameters
 //! (`rate`, leniency multiplier, speed multiplier, video toggle) are untouched.
 
+use crate::analysis::{MAX_HZ, MIN_HZ};
 use crate::config::Params;
 
 /// Applies the preset for `level` (1..=10) to all automatic parameters.
@@ -19,7 +20,7 @@ pub fn apply(params: &mut Params, level: u8) {
   _ => 4,
   };
   params.density = 0.9 + 0.55 * (d - 1) as f32;
-  params.hold_ratio = 0.30 - 0.018 * (d - 1) as f32;
+  params.note_distribution = 0.20 + 0.05 * (d - 1) as f32;
   for band in &mut params.gain_bands {
     band.gain = gain_for(center(&band.range), p);
   }
@@ -40,14 +41,14 @@ pub fn gain_for(freq: f32, p: f32) -> f32 {
   }
 }
 
-/// Gate threshold at normalized difficulty `p`. High difficulty listens deeper.
+/// Gate threshold at normalized difficulty `p`, interpolated evenly in log
+/// frequency from the lowest to the highest audible band. High difficulty
+/// lowers the whole ramp and therefore listens deeper.
 pub fn threshold_for(freq: f32, p: f32) -> f32 {
-  match freq {
-  f if f < 150.0 => 0.66 - 0.28 * p,
-  f if f < 500.0 => 0.70 - 0.28 * p,
-  f if f < 2_000.0 => 0.74 - 0.30 * p,
-  _ => 0.78 - 0.30 * p,
-  }
+  let low = 0.66 - 0.28 * p;
+  let high = 0.78 - 0.28 * p;
+  let position = (freq.max(1.0).ln() - MIN_HZ.ln()) / (MAX_HZ.ln() - MIN_HZ.ln());
+  low + (high - low) * position.clamp(0.0, 1.0)
 }
 
 /// Short label used by the difficulty slider.
@@ -77,8 +78,15 @@ mod tests {
     apply(&mut a, 2);
     apply(&mut b, 9);
     assert!(b.density > a.density);
+    assert!(b.note_distribution > a.note_distribution);
     assert!(b.note_speed > a.note_speed);
     assert!(b.leniency_scale < a.leniency_scale);
     assert!(b.lanes_per_channel >= a.lanes_per_channel);
+  }
+
+  #[test]
+  fn gate_thresholds_rise_with_frequency_and_fall_with_difficulty() {
+    assert!(threshold_for(50.0, 0.5) < threshold_for(5_000.0, 0.5));
+    assert!(threshold_for(1_000.0, 1.0) < threshold_for(1_000.0, 0.0));
   }
 }

@@ -18,7 +18,7 @@ pub(super) trait UiExt {
   /// Draws display-only egui text with the selected HUD contrast treatment.
   fn contrast_text(&mut self, text: &str, size: f32, color: egui::Color32, appearance: &Appearance);
   fn section_heading(&mut self, text: impl Into<String>);
-  fn hint(&mut self, text: impl Into<String>);
+  fn hint(&mut self, text: impl Into<String>) -> egui::Response;
   /// One-line label that elides anything past `max_width`, keeping very long titles and paths from widening fixed-size panels. The full text is shown on hover.
   fn clipped_label(&mut self, text: impl Into<egui::WidgetText>, rich: egui::RichText, max_width: f32) -> egui::Response;
   fn section_separator(&mut self);
@@ -76,9 +76,9 @@ impl UiExt for egui::Ui {
     ui.add_space(2.0);
   }
 
-  fn hint(&mut self, text: impl Into<String>) {
+  fn hint(&mut self, text: impl Into<String>) -> egui::Response {
     let ui = self;
-    ui.label(egui::RichText::new(text).size(11.5).color(MUTED));
+    ui.label(egui::RichText::new(text).size(11.5).color(MUTED))
   }
 
   fn clipped_label(&mut self, text: impl Into<egui::WidgetText>, rich: egui::RichText, max_width: f32) -> egui::Response {
@@ -379,6 +379,18 @@ impl UiExt for egui::Ui {
       }
     });
     ui.hint(format!("实际 {} 列，每声道 {} 列（总上限 8）", data.params.total_lanes(), data.params.effective_lanes_per_channel()));
+    ui.add_space(4.0);
+
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::NoteDistribution);
+      let response = ui.add(egui::Slider::new(&mut data.params.note_distribution, 0.0..=1.0).text("音符分布").custom_formatter(format_note_distribution));
+      explain(&response, &TIP_NOTE_DISTRIBUTION);
+      if response.changed() {
+        data.mark_manual(Field::NoteDistribution);
+        chart_changed = true;
+      }
+    });
+    ui.hint("左侧偏经过；右侧偏打击与长按。难度会调整这个值。");
     ui.add_space(4.0);
 
     let mut gain_changed = false;
@@ -1002,12 +1014,23 @@ impl UiExt for egui::Ui {
         manual_on_change(data, Field::RestartThreshold, &response);
       }
     });
-    ui.hint("失误重开会立即从曲目开头重来，本次游玩不会写入历史。");
   }
 }
 
 /// A 0–200% feedback volume slider; `0` is shown as off.
 fn sound_volume_slider(volume: &mut f32) -> egui::Slider<'_> { egui::Slider::new(volume, 0.0..=2.0).custom_formatter(format_volume_percent).custom_parser(parse_volume_percent) }
+
+/// Names the note-distribution position while keeping the numeric value visible.
+fn format_note_distribution(value: f64, _: RangeInclusive<usize>) -> String {
+  let side = if value < 0.34 {
+    "偏经过"
+  } else if value < 0.67 {
+    "均衡"
+  } else {
+    "偏长按"
+  };
+  format!("{side} {value:.2}")
+}
 
 fn format_volume_percent(value: f64, _: RangeInclusive<usize>) -> String { if value <= 0.0 { "关".to_owned() } else { format!("{:.0}%", value * 100.0) } }
 

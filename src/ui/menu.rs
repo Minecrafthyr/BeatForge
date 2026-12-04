@@ -78,7 +78,11 @@ pub fn menu_ui(
             if let Some(load_time) = data.load_time {
               _ = write!(meta, "  ·  加载耗时 {:.2} 秒", load_time.as_secs_f32());
             }
-            ui.hint(&meta);
+            let load_breakdown = data.media.as_ref().map(|media| media.timings.summary()).unwrap_or_default();
+            let hint = ui.hint(&meta);
+            if !load_breakdown.is_empty() {
+              hint.on_hover_text(format!("各阶段耗时：\n{load_breakdown}"));
+            }
           }
           ui.add_space(4.0);
           if data.is_loading() {

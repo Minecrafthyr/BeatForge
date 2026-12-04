@@ -42,6 +42,23 @@ fn generates_sorted_playable_notes() {
 }
 
 #[test]
+fn note_distribution_shifts_the_kind_thresholds() {
+  let analysis = synthetic();
+  let mut params = Params::default();
+  params.merge_channels = 1;
+  params.lanes_per_channel = 2;
+  params.density = 6.0;
+  let mut pass_heavy = params.clone();
+  pass_heavy.note_distribution = 0.0;
+  let mut hold_heavy = params;
+  hold_heavy.note_distribution = 1.0;
+  let (pass_low, hit_low, hold_low) = generate(&analysis, &pass_heavy).counts();
+  let (pass_high, hit_high, hold_high) = generate(&analysis, &hold_heavy).counts();
+  assert!(pass_low > pass_high, "lower distribution must keep more pass notes: {pass_low} vs {pass_high}");
+  assert!(hit_high + hold_high >= hit_low + hold_low, "higher distribution must keep at least as many hit/hold notes");
+}
+
+#[test]
 fn hold_does_not_overlap_next_note_in_same_lane() {
   let analysis = synthetic();
   let mut params = Params::default();

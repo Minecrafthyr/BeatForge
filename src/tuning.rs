@@ -80,17 +80,17 @@ macro_rules! snapshot_fields {
 
       /// Fields rewritten whenever the difficulty changes.
       pub fn in_difficulty_preset(self) -> bool {
-        matches!(self, Self::NoteSpeed | Self::LeniencyScale | Self::LanesPerChannel | Self::Density | Self::HoldRatio | Self::GainBands | Self::GateBands)
+        matches!(self, Self::NoteSpeed | Self::LeniencyScale | Self::LanesPerChannel | Self::Density | Self::NoteDistribution | Self::GainBands | Self::GateBands)
       }
 
       /// Fields that affect the generated note chart.
       pub fn affects_chart(self) -> bool {
-        matches!(self, Self::MergeChannels | Self::LanesPerChannel | Self::GainBands | Self::GateBands | Self::NoteSpeed | Self::LeniencyScale | Self::Density | Self::HoldRatio)
+        matches!(self, Self::MergeChannels | Self::LanesPerChannel | Self::GainBands | Self::GateBands | Self::NoteSpeed | Self::LeniencyScale | Self::Density | Self::NoteDistribution)
       }
 
       /// Fields stored inside a per-song chart preset.
       pub fn in_chart_setting(self) -> bool {
-        matches!(self, Self::MergeChannels | Self::LanesPerChannel | Self::GainBands | Self::GateBands | Self::LaneStyle | Self::LaneAlpha | Self::LaneBgColors | Self::LaneNoteColors | Self::LaneKeyColors | Self::NotePassColors | Self::NoteHitColors | Self::NoteHoldColors | Self::LaneKeys | Self::BackgroundPath)
+        matches!(self, Self::MergeChannels | Self::LanesPerChannel | Self::NoteDistribution | Self::GainBands | Self::GateBands | Self::LaneStyle | Self::LaneAlpha | Self::LaneBgColors | Self::LaneNoteColors | Self::LaneKeyColors | Self::NotePassColors | Self::NoteHitColors | Self::NoteHoldColors | Self::LaneKeys | Self::BackgroundPath)
       }
     }
   };
@@ -104,7 +104,7 @@ snapshot_fields! {
   NoteSpeed => params.note_speed,
   LeniencyScale => params.leniency_scale,
   Density => params.density,
-  HoldRatio => params.hold_ratio,
+  NoteDistribution => params.note_distribution,
   Rate => params.rate,
   LeniencyMult => params.leniency_mult,
   NoteSpeedMult => params.note_speed_mult,
@@ -373,6 +373,7 @@ mod tests {
     setting.difficulty = 8;
     setting.merge_channels = 1;
     setting.lanes_per_channel = 3;
+    setting.note_distribution = 0.7;
     setting.gain_bands = vec![BandGain::new(100.0, 200.0, 1.5)];
     setting.note_colors.solid = Some([1.0, 0.0, 0.0]);
     setting.note_hit_colors.solid = Some([0.9, 0.1, 0.2]);
@@ -381,8 +382,10 @@ mod tests {
     assert_eq!(data.params.difficulty, 8);
     assert_eq!(data.params.merge_channels, 1);
     assert_eq!(data.params.lanes_per_channel, 3);
+    assert_eq!(data.params.note_distribution, 0.7);
     assert_eq!(data.params.gain_bands.len(), 1);
     assert_eq!(data.origins(Field::MergeChannels), Origin::Chart);
+    assert_eq!(data.origins(Field::NoteDistribution), Origin::Chart);
     assert_eq!(data.origins(Field::Density), Origin::DefaultChart);
     assert_eq!(data.appearance.note_colors.solid, Some([1.0, 0.0, 0.0]));
     assert_eq!(data.appearance.note_hit_colors.solid, Some([0.9, 0.1, 0.2]));

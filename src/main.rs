@@ -17,7 +17,9 @@ use bevy_egui::EguiPlugin;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn main() {
-  let _profiler = dhat::Profiler::new_heap();
+  // Heap profiling is a development tool: its instrumentation is measurable
+  // while loading a track, so only start the profiler when explicitly asked.
+  let _profiler = std::env::var_os("BEATFORGE_DHAT").map(|_| dhat::Profiler::new_heap());
 
   let options = match parse_args() {
   Ok(options) => options,

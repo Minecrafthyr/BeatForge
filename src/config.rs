@@ -293,8 +293,10 @@ pub struct Params {
   pub key_mode: KeyMode = KeyMode::Strict,
   /// Automatically derived target notes per second.
   pub density: f32 = 3.1,
-  /// Automatically derived probability that a low-frequency onset becomes a hold.
-  pub hold_ratio: f32 = 0.228,
+  /// Balance between the three note kinds, `0.0` leaning on pass notes and
+  /// `1.0` leaning on hits and holds. It sets the strength thresholds shared by
+  /// [`crate::chart::generate`] and is refreshed by the difficulty preset.
+  pub note_distribution: f32 = 0.4,
   /// Built by [`Default`]; the preset bands are not const.
   pub gain_bands: Vec<BandGain>,
   pub gate_bands: Vec<BandGate>,
@@ -496,11 +498,33 @@ pub fn save_settings<T: Serialize + ?Sized>(settings: &T) -> Result<(), String> 
   std::fs::rename(&temporary, &path).map_err(|error| format!("无法保存配置 {}：{error}", path.display()))
 }
 
-/// Four musically useful default bands: kick, low mids, mids, highs.
+/// Four musically useful default gain bands: kick, low mids, mids, highs.
 pub fn default_gain_bands() -> Vec<BandGain> { vec![BandGain::new(25.0, 120.0, 1.2), BandGain::new(120.0, 500.0, 1.0), BandGain::new(500.0, 2_000.0, 0.9), BandGain::new(2_000.0, 12_000.0, 0.6)] }
 
-/// Threshold bands use a separate list so their ranges can differ from the gains.
-pub fn default_gate_bands() -> Vec<BandGate> { vec![BandGate::new(25.0, 120.0, 0.52), BandGate::new(120.0, 500.0, 0.56), BandGate::new(500.0, 2_000.0, 0.58), BandGate::new(2_000.0, 12_000.0, 0.62)] }
+/// Number of default threshold bands. The edges are log-spaced over the
+/// musical range, so the threshold ramp follows the same uniform distribution
+/// the analyzer uses for its fine bands.
+pub const GATE_BAND_COUNT: usize = 8;
+const GATE_LOW_HZ: f32 = 30.0;
+/// Most musical energy sits below the old top band's edge; keeping the ramp
+/// there avoids an always-empty band pulling every onset score down.
+const GATE_HIGH_HZ: f32 = 12_000.0;
+
+/// Threshold bands use a separate list so their ranges can differ from the
+/// gains. Both the edges and the preset thresholds are spread evenly: the
+/// per-band threshold only rises linearly with the band index.
+pub fn default_gate_bands() -> Vec<BandGate> {
+  let ratio = (GATE_HIGH_HZ / GATE_LOW_HZ).powf(1.0 / GATE_BAND_COUNT as f32);
+  let last = (GATE_BAND_COUNT - 1) as f32;
+  (0..GATE_BAND_COUNT)
+    .map(|index| {
+      let low_hz = GATE_LOW_HZ * ratio.powi(index as i32);
+      let high_hz = GATE_LOW_HZ * ratio.powi(index as i32 + 1);
+      let threshold = 0.52 + 0.10 * index as f32 / last;
+      BandGate::new(low_hz, high_hz, threshold)
+    })
+    .collect()
+}
 
 /// Joins adjacent source channels into `target` analysis channels.
 ///
@@ -511,4 +535,26 @@ pub fn channel_groups(source: usize, target: usize) -> Vec<Vec<usize>> {
   let source = source.max(1);
   let target = target.clamp(1, source.max(8));
   (0..target).map(|g| (0..source).filter(|c| c % target == g).collect()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn default_gate_bands_are_evenly_spaced() {
+    let bands = default_gate_bands();
+    assert_eq!(bands.len(), GATE_BAND_COUNT);
+    assert!(bands[0].range.start >= GATE_LOW_HZ - 0.01);
+    assert!(bands[GATE_BAND_COUNT - 1].range.end <= GATE_HIGH_HZ + 0.01);
+    let first_ratio = bands[1].range.start / bands[0].range.start;
+    let first_threshold_step = bands[1].threshold - bands[0].threshold;
+    for pair in bands.windows(2) {
+      assert!((pair[0].range.end - pair[1].range.start).abs() < 0.01, "threshold bands must share edges");
+      let ratio = pair[1].range.start / pair[0].range.start;
+      assert!((ratio - first_ratio).abs() < 0.01, "frequency edges must be log-uniform");
+      let step = pair[1].threshold - pair[0].threshold;
+      assert!((step - first_threshold_step).abs() < 1e-6, "thresholds must be uniformly distributed");
+    }
+  }
 }

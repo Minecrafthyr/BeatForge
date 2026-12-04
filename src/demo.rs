@@ -10,18 +10,21 @@ use std::sync::Arc;
 
 use crate::analysis::analyze_with_progress;
 use crate::loader::{DECODE_RATE, LoadedMedia, MediaInfo};
+use crate::timing::StageTimer;
 
 const BPM: f32 = 128.0;
 const SECONDS: f32 = 52.0;
 
 pub fn demo_media(progress: &mut dyn FnMut(f32, &str)) -> LoadedMedia {
+  let mut timer = StageTimer::start();
   progress(0.02, "合成演示曲目…");
-  let samples = synthesize();
+  let samples = timer.time("合成", synthesize);
   progress(0.3, "分析演示频谱…");
-  let analysis = analyze_with_progress(&samples, 2, DECODE_RATE, &mut |p| progress(0.3 + p * 0.68, "分析演示频谱…"));
+  let analysis = timer.time("频谱分析", || analyze_with_progress(&samples, 2, DECODE_RATE, &mut |p| progress(0.3 + p * 0.68, "分析演示频谱…")));
   let duration = samples.len() as f32 / 2.0 / DECODE_RATE as f32;
-  let balance_gain = crate::audio::balance_gain(&samples);
+  let balance_gain = timer.time("响度均衡", || crate::audio::balance_gain(&samples));
   let hash = crate::song::hash_bytes(b"builtin://neon-pulse");
+  let timings = timer.finish();
   progress(1.0, "演示曲目就绪");
   LoadedMedia {
     info: MediaInfo { path: PathBuf::from("builtin://neon-pulse"), title: "Neon Pulse · 内置演示".into(), duration, audio_channels: 2, sample_rate: DECODE_RATE, has_video: false, width: 0, height: 0, fps: 0.0 },
@@ -30,6 +33,7 @@ pub fn demo_media(progress: &mut dyn FnMut(f32, &str)) -> LoadedMedia {
     balance_gain,
     hash,
     first_frame: None,
+    timings,
   }
 }
 
@@ -113,17 +117,25 @@ fn add_kick(out: &mut [f32], start: f32, amp: f32) {
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (0.28 * rate) as usize;
+  // Envelopes decay by a constant factor per sample; computing one `exp` for
+  // the whole hit is much cheaper than one per sample and differs only in the
+  // last few bits.
+  let freq_decay = (-1.0 / (rate * 32.0)).exp();
+  let env_decay = (-1.0 / (rate * 7.0)).exp();
+  let mut freq_env = 1.0;
+  let mut env = 1.0;
   for i in 0..length {
     let idx = begin + i;
     if idx * 2 + 1 >= out.len() {
       break;
     }
     let t = i as f32 / rate;
-    let freq = 46.0 + 110.0 * (-t * 32.0).exp();
-    let env = (-t * 7.0).exp();
+    let freq = 46.0 + 110.0 * freq_env;
     let sample = (TAU * freq * t).sin() * env * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
+    freq_env *= freq_decay;
+    env *= env_decay;
   }
 }
 
@@ -131,21 +143,22 @@ fn add_noise_hit(out: &mut [f32], start: f32, amp: f32, decay: f32, next_noise: 
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (decay * 5.0 * rate) as usize;
+  let env_decay = (-1.0 / (rate * decay.max(0.001))).exp();
   let mut previous = 0.0;
+  let mut env = 1.0;
   for i in 0..length {
     let idx = begin + i;
     if idx * 2 + 1 >= out.len() {
       break;
     }
-    let t = i as f32 / rate;
     let white = next_noise();
     let high = white - previous * 0.7;
     previous = white;
-    let env = (-t / decay.max(0.001)).exp();
     let sample = high * env * amp;
     let pan = if (idx / 64) % 2 == 0 { 0.85 } else { 0.65 };
     out[idx * 2] += sample * pan;
     out[idx * 2 + 1] += sample * (1.5 - pan);
+    env *= env_decay;
   }
 }
 
@@ -153,17 +166,21 @@ fn add_bass(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32) {
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (duration * rate) as usize;
+  let env_decay = (-1.0 / (rate * 3.2)).exp();
+  let mut env = 1.0;
   for i in 0..length {
     let idx = begin + i;
     if idx * 2 + 1 >= out.len() {
       break;
     }
     let t = i as f32 / rate;
-    let env = (t * 40.0).min(1.0) * (-t * 3.2).exp();
+    let attack = (t * 40.0).min(1.0);
     let phase = TAU * freq * t;
-    let sample = (phase.sin() * 0.8 + (phase * 2.0).sin() * 0.2) * env * amp;
+    let (sin, cos) = phase.sin_cos();
+    let sample = (sin * 0.8 + 2.0 * sin * cos * 0.2) * (attack * env) * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
+    env *= env_decay;
   }
 }
 
@@ -171,19 +188,25 @@ fn add_lead(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32, pha
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (duration * rate) as usize;
+  let env_decay = (-1.0 / (rate * 4.5)).exp();
+  let pan = 0.35 + 0.3 * (phase_offset.cos() * 0.5 + 0.5);
+  let mut env = 1.0;
   for i in 0..length {
     let idx = begin + i;
     if idx * 2 + 1 >= out.len() {
       break;
     }
     let t = i as f32 / rate;
-    let env = (t * 90.0).min(1.0) * (-t * 4.5).exp();
+    let attack = (t * 90.0).min(1.0);
     let vibrato = 1.0 + 0.006 * (TAU * 5.2 * t + phase_offset).sin();
     let phase = TAU * freq * vibrato * t;
-    let sample = (phase.sin() * 0.75 + (phase * 3.0).sin() * 0.12) * env * amp;
-    let pan = 0.35 + 0.3 * (phase_offset.cos() * 0.5 + 0.5);
+    let sin = phase.sin();
+    // sin(3x) = sin(x) * (3 - 4 sin^2(x)); one sine covers both partials.
+    let sin3 = sin * (3.0 - 4.0 * sin * sin);
+    let sample = (sin * 0.75 + sin3 * 0.12) * (attack * env) * amp;
     out[idx * 2] += sample * (1.3 - pan);
     out[idx * 2 + 1] += sample * pan;
+    env *= env_decay;
   }
 }
 
@@ -191,21 +214,27 @@ fn add_pad(out: &mut [f32], start: f32, duration: f32, root: f32, chord: [f32; 3
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (duration.min(SECONDS - start) * rate) as usize;
-  for semitone in chord {
-    let freq = root * 2.0f32.powf(semitone / 12.0);
-    for i in 0..length {
-      let idx = begin + i;
-      if idx * 2 + 1 >= out.len() {
-        break;
-      }
-      let t = i as f32 / rate;
-      let env = (t * 2.0).min(1.0) * (1.0 - (t / duration.max(0.001)).clamp(0.0, 1.0)).sqrt();
-      let phase = TAU * freq * t;
-      let lfo = 0.9 + 0.1 * (TAU * 0.23 * t).sin();
-      let sample = (phase.sin() + (phase * 2.0).sin() * 0.18) * env * amp * lfo;
-      out[idx * 2] += sample * 0.9;
-      out[idx * 2 + 1] += sample * 1.1;
+  let freqs = chord.map(|semitone| root * 2.0f32.powf(semitone / 12.0));
+  // The envelope and LFO are shared by all chord tones, so walk samples in the
+  // outer loop and add every tone there. The former tone-major loop recomputed
+  // both transcendentals once per chord tone.
+  for i in 0..length {
+    let idx = begin + i;
+    if idx * 2 + 1 >= out.len() {
+      break;
     }
+    let t = i as f32 / rate;
+    let env = (t * 2.0).min(1.0) * (1.0 - (t / duration.max(0.001)).clamp(0.0, 1.0)).sqrt();
+    let lfo = 0.9 + 0.1 * (TAU * 0.23 * t).sin();
+    let gain = env * amp * lfo;
+    let mut sample = 0.0;
+    for freq in freqs {
+      let phase = TAU * freq * t;
+      let (sin, cos) = phase.sin_cos();
+      sample += (sin + 2.0 * sin * cos * 0.18) * gain;
+    }
+    out[idx * 2] += sample * 0.9;
+    out[idx * 2 + 1] += sample * 1.1;
   }
 }
 
@@ -232,16 +261,18 @@ fn add_tone(out: &mut [f32], start: f32, duration: f32, freq: f32, amp: f32, dec
   let rate = DECODE_RATE as f32;
   let begin = (start * rate) as usize;
   let length = (duration * rate) as usize;
+  let env_decay = (-decay / rate).exp();
+  let mut env = 1.0;
   for i in 0..length {
     let idx = begin + i;
     if idx * 2 + 1 >= out.len() {
       break;
     }
     let t = i as f32 / rate;
-    let env = (-t * decay).exp();
     let sample = (TAU * freq * t).sin() * env * amp;
     out[idx * 2] += sample;
     out[idx * 2 + 1] += sample;
+    env *= env_decay;
   }
 }
 

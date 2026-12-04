@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use NoteKind::{Hit, Hold, Pass};
 
-use crate::analysis::{Analysis, BANDS, ChannelBands, ChannelBandsRef, band_range, percentile};
+use crate::analysis::{Analysis, BANDS, ChannelBands, ChannelBandsRef, band_range, percentile, percentile_buf};
 use crate::beat::{self, BeatGrid};
 use crate::config::{Params, channel_groups};
 
@@ -76,13 +76,17 @@ impl Chart {
   pub fn last_note_time(&self) -> f32 { self.notes.last().map_or(0.0, Note::end) }
 
   /// Number of notes in each lane.
-  pub fn lane_counts(&self) -> Box<[usize]> {
-    let mut counts = vec![0; self.lane_count].into_boxed_slice();
+  pub fn lane_counts(&self) -> Vec<usize> {
+    let mut counts = vec![0; self.lane_count];
     for note in &self.notes {
       counts[usize::from(note.lane)] += 1;
     }
     counts
   }
+
+  /// Every hold in the chart as `(lane, start, end)`. Building it once turns the
+  /// per-candidate hold test into a linear scan of holds instead of all notes.
+  fn chart_holds(&self) -> Vec<(usize, f32, f32)> { self.notes.iter().filter(|note| note.kind == Hold).map(|note| (usize::from(note.lane), note.time, note.end())).collect() }
 }
 
 /// Feature matrices after joining source channels into `target` groups.
@@ -222,17 +226,24 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   }
 
   selected.sort_by(|a, b| a.time.total_cmp(&b.time));
-  let selected_strengths: Vec<f32> = selected.iter().map(|candidate| candidate.strength).collect();
-  // Easier charts can lean on pass notes; harder charts reserve more peaks for hits.
-  let pass_share = (0.48 - 0.02 * (params.difficulty.saturating_sub(1)) as f32).clamp(0.28, 0.48);
-  let small_cut = percentile(selected_strengths.iter().copied(), pass_share);
-  let high_cut = percentile(selected_strengths, 0.58);
+  let mut selected_strengths: Vec<f32> = selected.iter().map(|candidate| candidate.strength).collect();
+  // The note-distribution slider moves all three kind thresholds together:
+  // left leans on pass notes, right spends more peaks on hits and holds. At
+  // difficulty 5 / slider 0.4 the anchors stay close to the previous chart.
+  let distribution = params.note_distribution.clamp(0.0, 1.0);
+  let pass_share = (0.64 - 0.60 * distribution).clamp(0.04, 0.75);
+  let small_cut = percentile_buf(&mut selected_strengths, pass_share);
+  let high_share = (0.42 - 0.10 * (distribution - 0.4)).clamp(0.25, 0.55);
+  let high_cut = percentile_buf(&mut selected_strengths, 1.0 - high_share);
   // Rank every candidate pitch once, so a repeated melody keeps the same lane
   // instead of drifting with the local selection.
-  let mut pitch_ranks: Vec<f32> = candidates.iter().map(|candidate| candidate.centroid).collect();
+  selected_strengths.clear();
+  let mut pitch_ranks = selected_strengths;
+  pitch_ranks.extend(candidates.iter().map(|candidate| candidate.centroid));
   pitch_ranks.sort_by(f32::total_cmp);
   let sustain_reference = percentile(candidates.iter().map(|candidate| candidate.before_loudness.max(candidate.after_loudness)), 0.72).max(1e-3);
-  let sustain_cut = sustain_reference * (1.0 - (params.hold_ratio - 0.14) * 0.5).clamp(0.68, 1.0);
+  let sustain_bias = (1.00 - 0.30 * (distribution - 0.4)).clamp(0.72, 1.08);
+  let sustain_cut = sustain_reference * sustain_bias;
   let mut lane_free = vec![f32::NEG_INFINITY; lane_count];
   let mut roll = 0x9E37_79B9_7F4A_7C15u64;
   for candidate in &selected {
@@ -260,7 +271,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
 fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: BeatGrid, params: &Params, frequency: &Range<f32>, lane_count: usize, loudness_reference: f32, pitch_ranks: &[f32]) {
   let min_gap = if params.difficulty <= 4 { 0.50 } else { 0.32 };
   let loud_threshold = 0.52;
-  let holds = chart_holds(chart);
+  let holds = chart.chart_holds();
   // The selected notes are time-sorted. Pass notes added below are appended
   // after them and are at least `min_gap` apart, which is wider than the
   // proximity window, so they can never be the closest note to a new one.
@@ -273,9 +284,7 @@ fn add_coverage(chart: &mut Chart, analysis: &Analysis, merged: &Merged, grid: B
       continue;
     }
     let raw_time = analysis.frame_offset + frame as f32 * analysis.hop_seconds;
-    let Some(time) = beat::snap(raw_time, analysis.duration, grid) else {
-      continue;
-    };
+    let Some(time) = beat::snap(raw_time, analysis.duration, grid) else { continue };
     if time - last_added < min_gap {
       continue;
     }
@@ -364,10 +373,6 @@ fn choose_lane(preferred: usize, lanes: usize, time: f32, lane_free: &[f32], rol
   best.map(|(lane, _)| lane)
 }
 
-/// Every hold in the chart as `(lane, start, end)`. Building it once turns the
-/// per-candidate hold test into a linear scan of holds instead of all notes.
-fn chart_holds(chart: &Chart) -> Vec<(usize, f32, f32)> { chart.notes.iter().filter(|note| note.kind == Hold).map(|note| (usize::from(note.lane), note.time, note.end())).collect() }
-
 fn inside_hold(holds: &[(usize, f32, f32)], lane: usize, time: f32) -> bool { holds.iter().any(|&(hold_lane, start, end)| hold_lane == lane && time > start + 0.01 && time < end - 0.01) }
 
 /// True when `times` (sorted) already contains a note within 0.12 s of `time`.
@@ -384,7 +389,7 @@ fn insert_time(times: &mut Vec<f32>, time: f32) {
 
 fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Range<f32>, lane_count: usize) {
   let counts = chart.lane_counts();
-  let holds = chart_holds(chart);
+  let holds = chart.chart_holds();
   // Per-lane sorted note times, so the "already a note within 0.12 s" test on
   // an empty lane is a binary search instead of a full chart scan per candidate.
   let mut lane_times = vec![vec![]; chart.lane_count];
@@ -429,7 +434,7 @@ fn ensure_all_lanes(chart: &mut Chart, candidates: &[Candidate], frequency: &Ran
 /// A hit note whose onset lies under a hold cylinder in the same lane is
 /// unreachable, so drop it.
 fn strip_hits_inside_holds(chart: &mut Chart) {
-  let holds = chart_holds(chart);
+  let holds = chart.chart_holds();
   if holds.is_empty() {
     return;
   }

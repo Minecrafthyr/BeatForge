@@ -16,6 +16,7 @@ pub mod input;
 pub mod loader;
 pub mod song;
 pub mod textures;
+pub mod timing;
 pub mod tuning;
 pub mod ui;
 pub mod video;

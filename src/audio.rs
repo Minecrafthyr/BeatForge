@@ -427,9 +427,7 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Result<Vec<f32>, String> {
     let index = (position as usize).min(frames - 1);
     let fraction = (position - index as f64) as f32;
     let next = (index + 1).min(frames - 1);
-    for channel in 0..2 {
-      let first = samples[index * 2 + channel];
-      let second = samples[next * 2 + channel];
+    for (first, second) in std::iter::zip(&samples[index * 2..index * 2 + 2], &samples[next * 2..next * 2 + 2]) {
       output.push(first + (second - first) * fraction);
     }
   }
