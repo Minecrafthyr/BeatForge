@@ -289,6 +289,9 @@ pub struct Params {
   /// Pause the song when the window loses focus / is hidden. Rendering is
   /// suspended in the background regardless of this option.
   pub background_pause: bool = false,
+  /// Keep playing the hit and pass feedback sounds while the window is hidden.
+  /// Off by default, matching the silent background of earlier versions.
+  pub background_hit_sounds: bool = false,
   /// How physical keys are matched to lanes during judgement.
   pub key_mode: KeyMode = KeyMode::Strict,
   /// Automatically derived target notes per second.

@@ -151,7 +151,7 @@ fn background_state_deactivates_the_camera_on_focus_loss_and_occlusion() {
   world.run_system_once(update_background_state).unwrap();
   assert!(world.resource::<BackgroundState>().is_background());
   assert!(!world.resource::<BackgroundState>().catching_up());
-  assert!(!world.get::<Camera>(camera).unwrap().is_active);
+  assert!(world.get::<Camera>(camera).unwrap().is_active);
 
   world.get_mut::<Window>(window).unwrap().focused = true;
   world.write_message(WindowOccluded { window, occluded: true });

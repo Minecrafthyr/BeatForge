@@ -3,7 +3,7 @@ use bevy::prelude::*;
 
 use super::controls::judge_time;
 use super::*;
-use crate::app::BackgroundState;
+use crate::app::{AppData, BackgroundState};
 use crate::audio::AudioEngine;
 use crate::chart::NoteKind::{Hit, Hold, Pass};
 use crate::config::Windows;
@@ -172,10 +172,14 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   check_restart_threshold(game, judgement);
 }
 
+/// Whether feedback audio may be played while the window is hidden. A hidden
+/// window stays silent unless the "后台打击音效" option keeps the sounds going.
+pub(super) fn background_audio_allowed(inactive: bool, background_hit_sounds: bool) -> bool { !inactive || background_hit_sounds }
+
 /// Plays queued hit and pass feedback, each capped so a dense chord cannot
 /// stack dozens of players in a single frame.
-pub fn play_hit_sounds(mut game: ResMut<Gameplay>, mut audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>) {
-  if background.inactive {
+pub fn play_hit_sounds(mut game: ResMut<Gameplay>, mut audio: NonSendMut<AudioEngine>, background: Res<BackgroundState>, data: Res<AppData>) {
+  if !background_audio_allowed(background.inactive, data.params.background_hit_sounds) {
     game.hit_sounds_pending.clear();
     game.pass_sounds_pending.clear();
     return;

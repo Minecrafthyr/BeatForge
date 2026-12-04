@@ -41,7 +41,8 @@ pub(super) const TIP_AUTOPLAY: Tip = Tip::new("自动演示", "全部音符自�
 pub(super) const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后自动重开同一首曲目。结算界面会停留几秒，可在结算界面或设置中随时关闭；窗口在后台时也会继续计时并自动重开。", "关");
 pub(super) const TIP_RESTART_THRESHOLD: Tip = Tip::new("失误重开", "出现低于所选等级的判定时立即从曲目开头重开，本次游玩不记入历史。完美 = 出现良好及以下就重开；良好 = 出现偏移或错过就重开；偏移 = 出现错过就重开。", "关闭");
 pub(super) const TIP_BACKGROUND_PAUSE: Tip = Tip::new("后台暂停", "窗口失去焦点、被遮挡或最小化时自动暂停歌曲。关闭后切到后台仍会继续游戏；无论此选项如何，后台都不会渲染画面。", "关");
-pub(super) const TIP_FADE_INFO: Tip = Tip::new("开始后淡出信息", "歌曲开始 4 秒后淡出曲目与按键提示；关闭后它们会一直保持不透明。", "开");
+pub(super) const TIP_BACKGROUND_HIT_SOUNDS: Tip = Tip::new("后台打击音效", "窗口被遮挡或最小化时继续播放打击与经过音效。关闭时后台静音，回到前台也不会补播错过的音效。失去焦点不算后台，无论此选项如何都会正常发声。", "关");
+pub(super) const TIP_FADE_INFO: Tip = Tip::new("开始后淡出信息", "歌曲开始 4 秒后淡出曲目与按键提示。", "开");
 pub(super) const TIP_KEY_LABELS: Tip = Tip::new("显示按键提示", "在判定线下方显示每列绑定的按键。", "开");
 pub(super) const TIP_TOP_INFO: Tip = Tip::new("显示右上角信息", "在右上角显示曲名、难度与按键。", "开");
 pub(super) const TIP_HIT_NAMES: Tip = Tip::new("显示命中名称", "命中时在判定线右侧显示“完美 / 良好 / 偏移 / 错过”。", "开");

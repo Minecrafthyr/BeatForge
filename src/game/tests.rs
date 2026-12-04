@@ -1,6 +1,7 @@
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
 
+use super::judge::background_audio_allowed;
 use super::scene::should_update_video;
 use super::*;
 use crate::app::{PreviewPanel, SettingsPanel};
@@ -152,10 +153,21 @@ fn queued_sounds_are_dropped_when_hit_sound_volume_is_zero() {
   let mut world = World::new();
   world.insert_resource(game);
   world.insert_resource(crate::app::BackgroundState::default());
+  world.insert_resource(crate::app::AppData::new(&crate::app::StartOptions::default()));
   world.insert_non_send(AudioEngine::no_output());
   world.run_system_once(play_hit_sounds).expect("play_hit_sounds runs");
   let game = world.resource::<Gameplay>();
   assert!(game.hit_sounds_pending.is_empty() && game.pass_sounds_pending.is_empty());
+}
+
+/// A hidden window drops feedback audio unless the separate background sound
+/// option asks for it; an unfocused window is not hidden and always plays.
+#[test]
+fn hidden_windows_are_silent_unless_background_sounds_are_enabled() {
+  assert!(background_audio_allowed(false, false));
+  assert!(background_audio_allowed(false, true));
+  assert!(!background_audio_allowed(true, false), "a hidden window stays silent by default");
+  assert!(background_audio_allowed(true, true), "the background sound option keeps feedback audio playing");
 }
 
 /// The preview resolves a lane's test hit through the per-kind map, the same

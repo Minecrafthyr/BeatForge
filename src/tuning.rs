@@ -120,6 +120,7 @@ snapshot_fields! {
   LoopSong => params.loop_song,
   RestartThreshold => params.restart_threshold,
   BackgroundPause => params.background_pause,
+  BackgroundHitSounds => params.background_hit_sounds,
   Autoplay => params.autoplay,
   KeyMode => params.key_mode,
   Tint => appearance.tint,

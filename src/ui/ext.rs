@@ -1003,6 +1003,10 @@ impl UiExt for egui::Ui {
       let response = ui.checkbox(&mut data.params.background_pause, "后台暂停");
       explain(&response, &TIP_BACKGROUND_PAUSE);
       manual_on_change(data, Field::BackgroundPause, &response);
+      ui.source_chip(data, Field::BackgroundHitSounds);
+      let response = ui.checkbox(&mut data.params.background_hit_sounds, "后台打击音效");
+      explain(&response, &TIP_BACKGROUND_HIT_SOUNDS);
+      manual_on_change(data, Field::BackgroundHitSounds, &response);
     });
     ui.horizontal_wrapped(|ui| {
       ui.source_chip(data, Field::RestartThreshold);
