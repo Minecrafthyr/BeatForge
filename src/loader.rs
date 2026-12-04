@@ -297,11 +297,12 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: b
   progress(0.2, "分析频谱…");
   let mut analysis_progress = |p: f32| progress(0.2 + p * 0.7, "分析频谱…");
   let analysis = timer.time("频谱分析", || analyze_with_progress(&samples, usize::from(info.audio_channels), DECODE_RATE, &mut analysis_progress));
-
-  progress(0.925, "混合声道…");
-  let stereo = timer.time("声道混合", || to_stereo(samples, usize::from(info.audio_channels)));
-  progress(0.95, "响度均衡…");
-  let balance_gain = timer.time("响度均衡", || crate::audio::balance_gain(&stereo));
+  progress(0.95, "混合声道&响度均衡…");
+  let (stereo, balance_gain) = timer.time("混合声道&响度均衡", || {
+    let stereo = to_stereo(samples, usize::from(info.audio_channels));
+    let balance_gain = crate::audio::balance_gain(&stereo);
+    (stereo, balance_gain)
+  });
   progress(1.0, "就绪");
   let timings = timer.finish();
   Ok(Box::new(LoadedMedia { info, analysis, stereo, balance_gain, hash, first_frame, timings }))

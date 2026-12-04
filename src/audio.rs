@@ -534,12 +534,7 @@ pub fn balance_gain(stereo: &[f32]) -> f32 {
   let stats: Vec<(f32, f32)> = frames
     .par_iter()
     .map(|frame| {
-      let mut power = 0.0;
-      let mut peak = 0.0f32;
-      for sample in *frame {
-        power = sample.mul_add(sample, power);
-        peak = peak.max(sample.abs());
-      }
+      let (power, peak) = frame.into_iter().fold((0.0, 0.0f32), |(power, peak), &sample| (sample.mul_add(sample, power), peak.max(sample.abs())));
       ((power / frame.len() as f32).sqrt(), peak)
     })
     .collect();

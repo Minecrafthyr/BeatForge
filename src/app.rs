@@ -292,7 +292,6 @@ impl AppData {
           self.open_song(hash, &media.info.title, usize::from(media.info.audio_channels));
           self.note_recent(&media.info.path, hash);
           let song_time = started.elapsed();
-          timings.push("曲目数据", song_time);
           self.status.clear();
           let name = self.song_name().to_owned();
           _ = write!(self.status, "已载入：{name}");

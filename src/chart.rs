@@ -227,9 +227,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
 
   selected.sort_by(|a, b| a.time.total_cmp(&b.time));
   let mut selected_strengths: Vec<f32> = selected.iter().map(|candidate| candidate.strength).collect();
-  // The note-distribution slider moves all three kind thresholds together:
-  // left leans on pass notes, right spends more peaks on hits and holds. At
-  // difficulty 5 / slider 0.4 the anchors stay close to the previous chart.
+  // The note-distribution slider moves all three kind thresholds together: left leans on pass notes, right spends more peaks on hits and holds. At difficulty 5 / slider 0.4 the anchors stay close to the previous chart.
   let distribution = params.note_distribution.clamp(0.0, 1.0);
   let pass_share = (0.64 - 0.60 * distribution).clamp(0.04, 0.75);
   let small_cut = percentile_buf(&mut selected_strengths, pass_share);
