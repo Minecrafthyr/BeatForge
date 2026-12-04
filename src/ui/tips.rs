@@ -42,6 +42,7 @@ pub(super) const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后�
 pub(super) const TIP_RESTART_THRESHOLD: Tip = Tip::new("失误重开", "出现低于所选等级的判定时立即从曲目开头重开，本次游玩不记入历史。完美 = 出现良好及以下就重开；良好 = 出现偏移或错过就重开；偏移 = 出现错过就重开。", "关闭");
 pub(super) const TIP_BACKGROUND_PAUSE: Tip = Tip::new("后台暂停", "窗口失去焦点、被遮挡或最小化时自动暂停歌曲。关闭后切到后台仍会继续游戏；无论此选项如何，后台都不会渲染画面。", "关");
 pub(super) const TIP_BACKGROUND_HIT_SOUNDS: Tip = Tip::new("后台打击音效", "窗口被遮挡或最小化时继续播放打击与经过音效。关闭时后台静音，回到前台也不会补播错过的音效。失去焦点不算后台，无论此选项如何都会正常发声。", "关");
+pub(super) const TIP_BACKGROUND_VIDEO_PRELOAD: Tip = Tip::new("后台视频预加载", "窗口被遮挡或最小化时继续解码背景视频，回到前台时画面立即接上，无需重新定位。关闭后后台不再缓冲视频，回到前台时从当前进度重新定位，更省 CPU 与内存。", "开");
 pub(super) const TIP_FADE_INFO: Tip = Tip::new("开始后淡出信息", "歌曲开始 4 秒后淡出曲目与按键提示。", "开");
 pub(super) const TIP_KEY_LABELS: Tip = Tip::new("显示按键提示", "在判定线下方显示每列绑定的按键。", "开");
 pub(super) const TIP_TOP_INFO: Tip = Tip::new("显示右上角信息", "在右上角显示曲名、难度与按键。", "开");

@@ -292,6 +292,10 @@ pub struct Params {
   /// Keep playing the hit and pass feedback sounds while the window is hidden.
   /// Off by default, matching the silent background of earlier versions.
   pub background_hit_sounds: bool = false,
+  /// Keep buffering a running song video while the window is hidden, so the
+  /// frame presented on return is already current. Turning it off stops the
+  /// background decode; the return frame then seeks to the song clock instead.
+  pub background_video_preload: bool = true,
   /// How physical keys are matched to lanes during judgement.
   pub key_mode: KeyMode = KeyMode::Strict,
   /// Automatically derived target notes per second.

@@ -173,7 +173,7 @@ pub fn sync_background_update_mode(data: Res<AppData>, screen: Res<State<Screen>
   // A running song video is pumped while the window is hidden, so its first
   // frame after returning is current. That needs roughly a frame-rate tick;
   // menus and paused songs keep the much cheaper 100 ms cadence.
-  let video_progress = video.playing() && game.as_deref().is_some_and(clock_running);
+  let video_progress = data.params.background_video_preload && video.playing() && game.as_deref().is_some_and(clock_running);
   let desired = if needs_progress { UpdateMode::reactive_low_power(Duration::from_millis(if video_progress { 33 } else { 100 })) } else { UpdateMode::reactive_low_power(Duration::from_secs(3600)) };
   if winit.unfocused_mode != desired {
     winit.unfocused_mode = desired;

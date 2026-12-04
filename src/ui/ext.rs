@@ -687,6 +687,10 @@ impl UiExt for egui::Ui {
       let response = ui.checkbox(&mut data.appearance.show_fps, "显示 FPS");
       explain(&response, &TIP_SHOW_FPS);
       manual_on_change(data, Field::ShowFps, &response);
+      ui.source_chip(data, Field::BackgroundVideoPreload);
+      let response = ui.checkbox(&mut data.params.background_video_preload, "后台视频预加载");
+      explain(&response, &TIP_BACKGROUND_VIDEO_PRELOAD);
+      manual_on_change(data, Field::BackgroundVideoPreload, &response);
       ui.source_chip(data, Field::DisableVideo);
       let response = ui.checkbox(&mut data.params.disable_video, "禁用视频");
       explain(&response, &TIP_DISABLE_VIDEO);

@@ -394,7 +394,14 @@ pub(super) fn should_update_video(inactive: bool, catching_up: bool) -> bool { !
 /// upload. Without this the decoder would sit at the background pause point and
 /// the return frame would need a seek that can take seconds on sources with
 /// sparse keyframes.
-pub fn pump_video(mut video: NonSendMut<VideoState>, game: Res<Gameplay>) { video.pump(game.time, clock_running(&game)); }
+pub fn pump_video(mut video: NonSendMut<VideoState>, game: Res<Gameplay>, data: Res<AppData>) {
+  // The preload option owns the background buffering: with it off the decoder
+  // is left where the background stretch began, and the return frame seeks.
+  if !data.params.background_video_preload {
+    return;
+  }
+  video.pump(game.time, clock_running(&game));
+}
 
 pub fn update_video(
   background: Res<BackgroundState>, screen: Res<ScreenInfo>, mut video: NonSendMut<VideoState>, mut images: ResMut<Assets<Image>>, mut sprites: Query<(&mut Sprite, &mut Visibility), With<crate::video::VideoSprite>>,

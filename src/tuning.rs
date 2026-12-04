@@ -121,6 +121,7 @@ snapshot_fields! {
   RestartThreshold => params.restart_threshold,
   BackgroundPause => params.background_pause,
   BackgroundHitSounds => params.background_hit_sounds,
+  BackgroundVideoPreload => params.background_video_preload,
   Autoplay => params.autoplay,
   KeyMode => params.key_mode,
   Tint => appearance.tint,
