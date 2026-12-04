@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "beatforge"
-version = "0.2.7"
+version = "0.2.8"
 dependencies = [
  "bevy",
  "bevy_egui",
