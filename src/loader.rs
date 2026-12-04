@@ -265,6 +265,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: b
     let probe_started = Instant::now();
     let info = probe(path)?;
     let probe_time = probe_started.elapsed();
+    progress(0.06, if info.has_video { "解码音频与视频首帧…" } else { "解码音频…" });
     let frame = (info.has_video && info.width > 0 && info.height > 0).then(|| {
       let size = VideoSize::new(info.width, info.height);
       scope.spawn(move || {
@@ -273,13 +274,18 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: b
         (frame, started.elapsed())
       })
     });
-    progress(0.06, if info.has_video { "解码音频与视频首帧…" } else { "解码音频…" });
-    let decode_started = Instant::now();
-    let samples = decode_audio(path, usize::from(info.audio_channels), info.duration)?;
-    let decode_time = decode_started.elapsed();
+    let samples = scope.spawn(move || -> Result<(Vec<f32>, Duration), String> {
+      let started = Instant::now();
+      let frame = decode_audio(path, usize::from(info.audio_channels), info.duration)?;
+      Ok((frame, started.elapsed()))
+    });
     let (first_frame, frame_time) = frame.and_then(|handle| handle.join().ok()).unwrap_or((None, Duration::ZERO));
-    let (hash, hash_time) = hash.join().map_err(|_| "计算文件哈希线程异常结束".to_string())?;
-    let hash = hash?;
+    let Ok((Ok(hash), hash_time)) = hash.join() else {
+      return Err("文件哈希失败".to_string());
+    };
+    let Ok(Ok((samples, decode_time))) = samples.join() else {
+      return Err("音频解码失败".to_string());
+    };
     Ok((hash, hash_time, info, probe_time, samples, decode_time, first_frame, frame_time))
   })?;
   timer.push("探测", probe_time);
