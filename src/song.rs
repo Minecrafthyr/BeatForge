@@ -35,7 +35,7 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
 /// Hashes a media file's contents in streaming chunks.
 pub fn hash_file(path: &Path) -> Result<u64, String> {
   let mut file = File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
-  let mut buffer = [0u8; 64 * 1024];
+  let mut buffer = [0u8; 4 * 4096];
   let mut hash = FNV_OFFSET;
   while let read = file.read(&mut buffer).map_err(|error| format!("无法读取 {}：{error}", path.display()))?
     && read != 0

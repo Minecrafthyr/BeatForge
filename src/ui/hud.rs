@@ -41,14 +41,7 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, fps: Res
 /// area. Keep that visual scale while the margins themselves stay in logical
 /// pixels, as configured by the window-margin slider.
 fn hud_scale(screen: egui::Rect, cameras: &Query<(&Camera, &GlobalTransform, &Projection), With<Camera2d>>) -> f32 {
-  cameras
-    .iter()
-    .find_map(|(_, _, projection)| match projection {
-    Projection::Orthographic(ortho) => Some(ortho.area.height()),
-    _ => None,
-    })
-    .filter(|height| *height > 1.0)
-    .map_or(1.0, |height| (screen.height() / height).clamp(0.5, 3.0))
+  cameras.iter().find_map(|(_, _, projection)| if let Projection::Orthographic(ortho) = projection { Some(ortho.area.height()) } else { None }).filter(|height| *height > 1.0).map_or(1.0, |height| (screen.height() / height).clamp(0.5, 3.0))
 }
 
 /// Paints every gameplay HUD field with egui so the glyphs stay sharp at the
