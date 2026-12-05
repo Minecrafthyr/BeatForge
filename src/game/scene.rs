@@ -1,18 +1,13 @@
-use std::collections::HashMap;
-use std::fmt::Write as _;
-
 use bevy::prelude::*;
-use bevy::sprite::Anchor;
-use bevy::text::{Justify, LineBreak, TextBackgroundColor, TextLayout};
 
 use super::*;
-use crate::app::{AppData, Appearance, BackgroundState, FpsCounter, HitEffect, LaneStyle, ScreenInfo, TextContrast};
+use crate::app::{AppData, Appearance, BackgroundState, HitEffect, LaneStyle, ScreenInfo};
 use crate::chart::Chart;
 use crate::chart::NoteKind::{Hit, Hold, Pass};
-use crate::textures::{Textures, UiFont};
+use crate::textures::Textures;
 use crate::video::VideoState;
 
-pub(super) fn spawn_arena(commands: &mut Commands, textures: &Textures, font: &UiFont, lane_count: usize, appearance: &Appearance) {
+pub(super) fn spawn_arena(commands: &mut Commands, textures: &Textures, lane_count: usize, appearance: &Appearance) {
   let total_width = (lane_count as f32 - 1.0) * LANE_SPACING + LANE_WIDTH;
   // Drawn above the default image, custom background and video (video sits at
   // z -700) so the overlay also tints video backgrounds.
@@ -21,10 +16,8 @@ pub(super) fn spawn_arena(commands: &mut Commands, textures: &Textures, font: &U
     let x = lane_x(lane, lane_count);
     let background = appearance.lane_color_bevy(lane, lane_count);
     let notes = appearance.note_color_bevy_for(lane, lane_count, crate::chart::NoteKind::Hit);
-    let keys = appearance.key_color_bevy(lane, lane_count);
     commands.spawn((Sprite::from_color(background.with_alpha(appearance.lane_alpha.clamp(0.0, 1.0)), lane_background_size(appearance.lane_style)), Transform::from_xyz(x, 14.0, -80.0), LaneBackground(lane), GameEntity));
     commands.spawn((Sprite { image: textures.hit.clone(), custom_size: Some(Vec2::splat(74.0)), color: notes.with_alpha(0.14), ..default() }, Transform::from_xyz(x, JUDGE_Y, 3.0), LaneReceptor(lane), GameEntity));
-    text_hud(commands, font, LaneKeyLabel(lane), appearance.lane_key_label(lane, lane_count), 20.0, x, JUDGE_Y - 62.0, keys.with_alpha(0.65), Anchor::CENTER);
     commands.spawn((Sprite::from_color(background.with_alpha(0.12), Vec2::new(LANE_WIDTH - 30.0, 1.0)), Transform::from_xyz(x, JUDGE_Y + 5.0, 4.0), GameEntity));
   }
   commands.spawn((Sprite::from_color(Color::srgba(0.55, 0.9, 1.0, 0.55), Vec2::new(total_width + 82.0, 3.0)), Transform::from_xyz(0.0, JUDGE_Y, 5.0), GameEntity));
@@ -60,76 +53,6 @@ pub(super) fn spawn_notes(commands: &mut Commands, textures: &Textures, chart: &
       });
     }
   }
-}
-
-/// Distance every HUD corner label keeps from the window edge, as a fraction
-/// of the visible camera area, so the inset scales with the window.
-pub const HUD_EDGE_MARGIN: f32 = 0.03;
-/// Camera area assumed while spawning; `update_hud` repositions the labels from
-/// the real projection area on every frame.
-const HUD_REFERENCE_AREA: Vec2 = Vec2::new(1280.0, 800.0);
-/// Vertical gap between the score and accuracy labels.
-const HUD_ACCURACY_GAP: f32 = 34.0;
-/// Vertical gap between the progress and FPS labels.
-const HUD_FPS_GAP: f32 = 22.0;
-
-/// Inset corner coordinates `(left, right, top, bottom)` of the HUD for a
-/// camera area, in the world units the HUD text lives in.
-fn hud_corners(area: Vec2) -> (f32, f32, f32, f32) {
-  let half = area * 0.5;
-  let margin = area * HUD_EDGE_MARGIN;
-  (-half.x + margin.x, half.x - margin.x, half.y - margin.y, -half.y + margin.y)
-}
-
-pub(super) fn spawn_hud(commands: &mut Commands, font: &UiFont) {
-  // Every HUD field is anchored to a screen corner: score/accuracy to the
-  // top-left, combo to the left-middle, progress/FPS to the bottom-right. The
-  // spawn position uses the reference area; `update_hud` keeps the labels at
-  // the 3% edge margin of the area the camera actually shows.
-  let (left, right, top, bottom) = hud_corners(HUD_REFERENCE_AREA);
-  text_hud(commands, font, HudScore, "SCORE 0000000", 22.0, left, top, Color::srgb(0.96, 0.94, 0.86), Anchor::TOP_LEFT);
-  text_hud(commands, font, HudAccuracy, "100.00%", 16.0, left, top - HUD_ACCURACY_GAP, Color::srgb(0.7, 0.82, 0.95), Anchor::TOP_LEFT);
-  text_hud(commands, font, HudCombo, "", 58.0, left, 40.0, Color::WHITE, Anchor::CENTER_LEFT);
-  text_hud(commands, font, ComboLabel, "COMBO", 14.0, left, 2.0, Color::srgba(0.7, 0.8, 0.95, 0.55), Anchor::CENTER_LEFT);
-  text_hud(commands, font, HudCountdown, "", 84.0, 0.0, 30.0, Color::srgba(0.85, 0.95, 1.0, 0.9), Anchor::CENTER);
-  text_hud(commands, font, HudProgress, "0.0s", 14.0, right, bottom, Color::srgba(0.6, 0.68, 0.82, 0.7), Anchor::BOTTOM_RIGHT);
-  text_hud(commands, font, HudFps, "60 FPS", 12.5, right, bottom + HUD_FPS_GAP, Color::srgba(0.6, 0.68, 0.82, 0.65), Anchor::BOTTOM_RIGHT);
-}
-
-#[derive(Component)]
-pub struct ComboLabel;
-#[derive(Component)]
-pub struct LaneKeyLabel(usize);
-
-fn text_hud<M: Component>(commands: &mut Commands, font: &UiFont, marker: M, content: impl Into<String>, size: f32, x: f32, y: f32, color: Color, anchor: Anchor) {
-  let content = content.into();
-  let mut entity = commands.spawn((
-    Text2d::new(content.clone()),
-    TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() },
-    TextColor(color),
-    anchor,
-    TextLayout::new(Justify::Center, LineBreak::NoWrap),
-    Transform::from_xyz(x, y, 20.0),
-    marker,
-    GameEntity,
-  ));
-  // Both contrast options stay alive and are faded in by `update_hud`, so the
-  // appearance page can switch text contrast without rebuilding the HUD.
-  let parent = entity.id();
-  entity.with_children(|parent_commands| {
-    // A child text sprite at a lower z is guaranteed to stay behind the
-    // glyphs, unlike the built-in Text2dShadow which can sort on top.
-    parent_commands.spawn((
-      Text2d::new(content),
-      TextFont { font: font.stack().clone(), font_size: FontSize::Px(size), ..default() },
-      TextColor(Color::srgba(0.0, 0.0, 0.0, 0.0)),
-      anchor,
-      TextLayout::new(Justify::Center, LineBreak::NoWrap),
-      Transform::from_xyz(size * 0.05, -size * 0.05, -0.5),
-      HudShadow(parent),
-    ));
-  });
-  entity.insert(TextBackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.0)));
 }
 
 pub fn spawn_effects(mut commands: Commands, mut game: ResMut<Gameplay>, textures: Res<Textures>, background: Res<BackgroundState>) {
@@ -254,133 +177,14 @@ pub fn update_notes(mut commands: Commands, game: Res<Gameplay>, mut notes: Quer
   }
 }
 
-pub fn update_hud(
-  time: Res<Time>, mut game: ResMut<Gameplay>, fps: Res<FpsCounter>, projections: Query<&Projection, With<Camera2d>>,
-  mut hud: Query<
-    (
-      Entity,
-      &mut Text2d,
-      &mut TextColor,
-      &mut Transform,
-      Option<&HudScore>,
-      Option<&HudAccuracy>,
-      Option<&HudCombo>,
-      Option<&ComboLabel>,
-      Option<&HudCountdown>,
-      Option<&HudProgress>,
-      Option<&HudFps>,
-      Option<&LaneKeyLabel>,
-      Option<&mut TextBackgroundColor>,
-    ),
-    Without<HudShadow>,
-  >,
-  mut shadows: Query<(&HudShadow, &mut Text2d, &mut TextColor)>, mut parents: Local<HashMap<Entity, f32>>, mut value: Local<String>,
-) {
+/// Advances the judgement popup timer; the game screen only draws a popup
+/// while it has time left.
+pub fn update_popup(time: Res<Time>, mut game: ResMut<Gameplay>) {
   if let Some(popup) = &mut game.popup {
     popup.timer -= time.delta_secs();
     if popup.timer <= 0.0 {
       game.popup = None;
     }
-  }
-  let intro = game.intro_alpha();
-  parents.clear();
-  // The window can be resized or use an aspect ratio other than the reference
-  // one, so re-anchor the corner labels to the area the camera actually shows.
-  let area = projections
-    .iter()
-    .find_map(|projection| match projection {
-    Projection::Orthographic(ortho) => Some(ortho.area.size()),
-    _ => None,
-    })
-    .filter(|size| size.x > 1.0 && size.y > 1.0)
-    .unwrap_or(HUD_REFERENCE_AREA);
-  let (left, right, top, bottom) = hud_corners(area);
-  // One scratch string is reused for every HUD field; `Text2d` keeps its own
-  // allocation and is only rewritten when the formatted value changes.
-  for (entity, mut text, mut color, mut transform, score, accuracy, combo, combo_label, countdown, progress, fps_marker, key, background) in &mut hud {
-    value.clear();
-    if score.is_some() {
-      _ = write!(value, "SCORE {:07}", game.stats.score);
-    } else if accuracy.is_some() {
-      _ = write!(value, "{:.2}%", game.stats.accuracy() * 100.0);
-    } else if combo.is_some() {
-      if game.stats.combo >= 1 {
-        _ = write!(value, "{}", game.stats.combo);
-      }
-    } else if combo_label.is_some() {
-      value.push_str("COMBO");
-    } else if countdown.is_some() {
-      if game.resuming {
-        _ = write!(value, "{}", game.resume_countdown.max(0.0).ceil() as i32);
-      } else if game.time < 0.0 {
-        _ = write!(value, "{}", (-game.time).ceil() as i32);
-      } else if game.time < 0.55 {
-        value.push_str("GO");
-      }
-    } else if progress.is_some() {
-      _ = write!(value, "{:0.1}s / {:0.1}s   ×{:.2}", game.time.max(0.0), game.duration, game.rate);
-    } else if fps_marker.is_some() {
-      _ = write!(value, "{:.0} FPS", fps.smoothed);
-      set_hud_alpha(&mut color, if game.appearance.show_fps { 0.65 } else { 0.0 });
-    } else if key.is_some() {
-      set_hud_alpha(&mut color, if game.appearance.show_key_labels { 0.65 * intro } else { 0.0 });
-    }
-    set_hud_text(&mut text, &value);
-    if score.is_some() {
-      set_hud_position(&mut transform, left, top);
-    } else if accuracy.is_some() {
-      set_hud_position(&mut transform, left, top - HUD_ACCURACY_GAP);
-    } else if combo.is_some() || combo_label.is_some() {
-      set_hud_x(&mut transform, left);
-    } else if progress.is_some() {
-      set_hud_position(&mut transform, right, bottom);
-    } else if fps_marker.is_some() {
-      set_hud_position(&mut transform, right, bottom + HUD_FPS_GAP);
-    }
-    let alpha = color.0.alpha();
-    if let Some(mut background) = background {
-      let background_alpha = if game.appearance.text_contrast == TextContrast::Background { game.appearance.text_background_alpha * alpha } else { 0.0 };
-      background.0 = background.0.with_alpha(background_alpha);
-    }
-    parents.insert(entity, alpha);
-  }
-  for (shadow, mut text, mut color) in &mut shadows {
-    let Some(&alpha) = parents.get(&shadow.0) else { continue };
-    // The shadow is a child of its HUD label, so the parent's (already
-    // formatted) text can be read back instead of cloning it above.
-    let Ok(parent) = hud.get(shadow.0) else { continue };
-    if text.0 != parent.1.0 {
-      text.0.clone_from(&parent.1.0);
-    }
-    let shadow_alpha = if game.appearance.text_contrast == TextContrast::Shadow { HUD_SHADOW_ALPHA * alpha } else { 0.0 };
-    color.0 = Color::srgba(0.0, 0.0, 0.0, shadow_alpha);
-  }
-}
-
-fn set_hud_text(text: &mut Text2d, value: &str) {
-  if text.0 != value {
-    text.0.clear();
-    text.0.push_str(value);
-  }
-}
-
-/// Avoids touching `Transform` change detection when the corner did not move.
-fn set_hud_position(transform: &mut Transform, x: f32, y: f32) {
-  if transform.translation.x != x || transform.translation.y != y {
-    transform.translation.x = x;
-    transform.translation.y = y;
-  }
-}
-
-fn set_hud_x(transform: &mut Transform, x: f32) {
-  if transform.translation.x != x {
-    transform.translation.x = x;
-  }
-}
-
-fn set_hud_alpha(color: &mut TextColor, alpha: f32) {
-  if (color.0.alpha() - alpha).abs() > 0.004 {
-    color.0 = color.0.with_alpha(alpha);
   }
 }
 
@@ -481,13 +285,10 @@ pub fn sync_appearance(data: Res<AppData>, mut game: ResMut<Gameplay>, audio: No
   }
 }
 
-/// Keeps lane backgrounds, receptors and key hints in sync with the three
-/// separately configurable color categories. The pressed receptor tint is
-/// refreshed by `update_notes`, so only an appearance edit needs this system.
-pub fn sync_lane_entities(
-  data: Res<AppData>, game: Res<Gameplay>, mut backgrounds: Query<(&LaneBackground, &mut Sprite), Without<LaneReceptor>>, mut receptors: Query<(&LaneReceptor, &mut Sprite), Without<LaneBackground>>,
-  mut labels: Query<(&LaneKeyLabel, &mut Text2d, &mut TextColor)>,
-) {
+/// Keeps lane backgrounds and receptors in sync with the separately
+/// configurable color categories. The pressed receptor tint is refreshed by
+/// `update_notes`, so only an appearance edit needs this system.
+pub fn sync_lane_entities(data: Res<AppData>, game: Res<Gameplay>, mut backgrounds: Query<(&LaneBackground, &mut Sprite), Without<LaneReceptor>>, mut receptors: Query<(&LaneReceptor, &mut Sprite), Without<LaneBackground>>) {
   if !data.is_changed() {
     return;
   }
@@ -502,14 +303,6 @@ pub fn sync_lane_entities(
     let pressed = game.lanes.get(receptor.0).is_some_and(|lane| lane.pressed);
     let alpha = if pressed { 0.42 } else { 0.12 };
     sprite.color = data.appearance.note_color_bevy_for(receptor.0, lane_count, crate::chart::NoteKind::Hit).with_alpha(alpha);
-  }
-  for (label, mut text, mut color) in &mut labels {
-    let name = data.appearance.lane_key_label(label.0, lane_count);
-    if text.0 != name {
-      text.0 = name.into();
-    }
-    let alpha = color.0.alpha();
-    color.0 = data.appearance.key_color_bevy(label.0, lane_count).with_alpha(alpha);
   }
 }
 

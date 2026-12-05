@@ -13,15 +13,15 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 pub use controls::handle_keys;
 pub use judge::{expire_broken, judge_autoplay, play_hit_sounds, resolve_notes};
-pub use scene::{HUD_EDGE_MARGIN, pump_video, spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_hud, update_notes, update_video};
-use scene::{spawn_arena, spawn_hud, spawn_notes};
+pub use scene::{pump_video, spawn_effects, sync_appearance, sync_backdrop, sync_lane_entities, update_effects, update_hold_visuals, update_notes, update_popup, update_video};
+use scene::{spawn_arena, spawn_notes};
 
 use crate::app::{AppData, Appearance, BackgroundState, PreviewPanel, RESULT_LOOP_DELAY, RunResult, Screen, ScreenInfo, SettingsPanel, StartOptions};
 use crate::audio::AudioEngine;
 use crate::chart::{Note, NoteKind};
 use crate::config::{NoteSoundMap, NoteVolumes, RestartThreshold, SoundStyle, Windows};
 use crate::input::KeyMode;
-use crate::textures::{Textures, UiFont};
+use crate::textures::Textures;
 use crate::video::VideoState;
 
 pub const JUDGE_Y: f32 = -260.0;
@@ -36,7 +36,6 @@ const PASS_FADE: f32 = 0.45;
 const NOTE_SIZE: f32 = 92.0;
 /// The pass glyph fills less of its square than the circular note sprites.
 const PASS_INK_SCALE: f32 = 1.16;
-const HUD_SHADOW_ALPHA: f32 = 0.72;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Judgement {
@@ -271,6 +270,9 @@ impl Gameplay {
 
   /// Drops in-flight hit effects, e.g. when the appearance page closes.
   pub fn clear_effects(&mut self) { self.effects.clear(); }
+
+  /// World x of a lane, for HUD overlays that track the playfield.
+  pub fn lane_x(&self, lane: usize) -> Option<f32> { self.lanes.get(lane).map(|lane| lane.x) }
 }
 
 /// Decodes custom feedback sound files as soon as they are assigned, so the
@@ -415,27 +417,9 @@ pub struct Effect {
   ring: bool,
 }
 
-#[derive(Component)]
-pub struct HudScore;
-#[derive(Component)]
-pub struct HudAccuracy;
-#[derive(Component)]
-pub struct HudCombo;
-#[derive(Component)]
-pub struct HudCountdown;
-#[derive(Component)]
-pub struct HudProgress;
-#[derive(Component)]
-pub struct HudFps;
-
-/// Shadow copy of a HUD text entity. Spawned separately and placed slightly
-/// behind the parent so it cannot paint over the glyphs.
-#[derive(Component)]
-pub struct HudShadow(Entity);
-
 pub fn setup_game(
-  mut commands: Commands, data: Res<AppData>, mut preview: ResMut<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut font: ResMut<UiFont>, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>,
-  mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>, mut next: ResMut<NextState<Screen>>,
+  mut commands: Commands, data: Res<AppData>, mut preview: ResMut<PreviewPanel>, screen: Res<ScreenInfo>, textures: Res<Textures>, mut images: ResMut<Assets<Image>>, mut video: NonSendMut<VideoState>, mut audio: NonSendMut<AudioEngine>,
+  mut next: ResMut<NextState<Screen>>,
 ) {
   // A paused preview rebuilds the run without unpausing it (reset or analysis edits); consume the flag even on a menu bail-out.
   let start_paused = preview.restart_paused || (preview.open && preview.from_pause);
@@ -497,10 +481,8 @@ pub fn setup_game(
     recent_presses: vec![],
   });
 
-  font.load(&assets);
-  spawn_arena(&mut commands, &textures, &font, lane_count, &data.appearance);
+  spawn_arena(&mut commands, &textures, lane_count, &data.appearance);
   spawn_notes(&mut commands, &textures, chart, &data.appearance, params.effective_note_speed(), params.note_size_scale());
-  spawn_hud(&mut commands, &font);
   if media.info.has_video && !params.disable_video {
     let max_edge = data.appearance.video_resolution.max_edge(screen.max_edge);
     video.start(&mut commands, &mut images, &media.info.path, media.info.width, media.info.height, max_edge, media.first_frame.as_ref());

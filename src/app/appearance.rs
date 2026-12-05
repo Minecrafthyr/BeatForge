@@ -195,6 +195,8 @@ pub struct Appearance {
   pub show_top_info: bool = true,
   pub show_hit_names: bool = true,
   pub show_fps: bool = false,
+  /// Distance in logical pixels the gameplay HUD keeps from the window edges.
+  pub hud_margin: f32 = 20.0,
   pub fps_limit: FpsLimit = FpsLimit::Vsync,
   pub hardware_decode: bool = true,
   /// Background image / GIF / video path. Defaults to the bundled image; an

@@ -37,11 +37,9 @@ pub fn hash_file(path: &Path) -> Result<u64, String> {
   let mut file = File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
   let mut buffer = [0u8; 64 * 1024];
   let mut hash = FNV_OFFSET;
-  loop {
-    let read = file.read(&mut buffer).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
-    if read == 0 {
-      break;
-    }
+  while let read = file.read(&mut buffer).map_err(|error| format!("无法读取 {}：{error}", path.display()))?
+    && read != 0
+  {
     for &byte in &buffer[..read] {
       hash ^= u64::from(byte);
       hash = hash.wrapping_mul(FNV_PRIME);

@@ -44,7 +44,7 @@ impl StageTimings {
 }
 
 /// `123.4 ms` or `1.23 s`, whichever reads better at that scale.
-fn write_duration(out: &mut String, elapsed: Duration) {
+fn write_duration(out: &mut impl std::fmt::Write, elapsed: Duration) {
   let seconds = elapsed.as_secs_f32();
   if seconds >= 1.0 {
     _ = write!(out, "{seconds:.2} s");

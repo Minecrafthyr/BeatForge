@@ -246,9 +246,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   let mut roll = 0x9E37_79B9_7F4A_7C15u64;
   for candidate in &selected {
     let preferred = lane_for_rank(candidate.centroid, &pitch_ranks, lane_count);
-    let Some(lane) = choose_lane(preferred, lane_count, candidate.time, &lane_free, &mut roll) else {
-      continue;
-    };
+    let Some(lane) = choose_lane(preferred, lane_count, candidate.time, &lane_free, &mut roll) else { continue };
     let (kind, duration) = choose_kind(candidate, lane, lane_count, grid, small_cut, high_cut, sustain_cut);
     let duration = if kind == Hold { duration.min(analysis.duration - candidate.time - 0.08).max(0.0) } else { 0.0 };
     let kind = if kind == Hold && duration < grid.step { Hit } else { kind };

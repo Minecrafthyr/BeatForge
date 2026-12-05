@@ -6,7 +6,7 @@ use super::preview::{ColorKind, KINDS, SoundPathBuffers, SoundPreview, TIP_HIT_T
 use super::settings::DetailedResult;
 use super::style::*;
 use super::tips::*;
-use crate::app::{AppData, Appearance, BackgroundFit, FilePicker, FpsCounter, FpsLimit, HitEffect, LaneStyle, PreviewPanel, TextContrast, VideoResolution};
+use crate::app::{AppData, BackgroundFit, FilePicker, FpsCounter, FpsLimit, HitEffect, LaneStyle, PreviewPanel, TextContrast, VideoResolution};
 use crate::audio::AudioEngine;
 use crate::chart::{Chart, NoteKind};
 use crate::config::{BandGain, BandGate, NoteSoundMap, RestartThreshold, SoundChoice, SoundStyle};
@@ -15,8 +15,6 @@ use crate::song::PlayRecord;
 use crate::tuning::{Field, Origin};
 
 pub(super) trait UiExt {
-  /// Draws display-only egui text with the selected HUD contrast treatment.
-  fn contrast_text(&mut self, text: &str, size: f32, color: egui::Color32, appearance: &Appearance);
   fn section_heading(&mut self, text: impl Into<String>);
   fn hint(&mut self, text: impl Into<String>) -> egui::Response;
   /// One-line label that elides anything past `max_width`, keeping very long titles and paths from widening fixed-size panels. The full text is shown on hover.
@@ -50,26 +48,6 @@ pub(super) trait UiExt {
 }
 
 impl UiExt for egui::Ui {
-  fn contrast_text(&mut self, text: &str, size: f32, color: egui::Color32, appearance: &Appearance) {
-    let ui = self;
-    match appearance.text_contrast {
-    TextContrast::None => {
-      ui.label(egui::RichText::new(text).size(size).color(color));
-    }
-    TextContrast::Background => {
-      let alpha = (appearance.text_background_alpha * 255.0) as u8;
-      ui.label(egui::RichText::new(text).size(size).color(color).background_color(egui::Color32::from_black_alpha(alpha)));
-    }
-    TextContrast::Shadow => {
-      let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), color);
-      let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-      let offset = egui::vec2(size * 0.05, size * 0.05);
-      ui.painter().galley_with_override_text_color(rect.min + offset, galley.clone(), egui::Color32::from_black_alpha(184));
-      ui.painter().galley(rect.min, galley, color);
-    }
-    }
-  }
-
   fn section_heading(&mut self, text: impl Into<String>) {
     let ui = self;
     ui.label(egui::RichText::new(text).size(13.0).strong().color(egui::Color32::from_rgb(174, 184, 212)));
@@ -666,6 +644,12 @@ impl UiExt for egui::Ui {
   fn display_tab(&mut self, data: &mut AppData) {
     let ui = self;
     ui.section_heading("游玩显示");
+    ui.horizontal(|ui| {
+      ui.source_chip(data, Field::HudMargin);
+      let response = ui.add(egui::Slider::new(&mut data.appearance.hud_margin, 0.0..=120.0).text("窗口边距").fixed_decimals(0).suffix(" px"));
+      explain(&response, &TIP_HUD_MARGIN);
+      manual_on_change(data, Field::HudMargin, &response);
+    });
     ui.horizontal_wrapped(|ui| {
       ui.source_chip(data, Field::FadeGameInfo);
       let response = ui.checkbox(&mut data.appearance.fade_game_info, "开始后淡出信息");

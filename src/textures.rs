@@ -3,7 +3,6 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::text::FontSource;
 
 const NOTE_SIZE: u32 = 160;
 const HIT_SIZE: u32 = 160;
@@ -24,27 +23,6 @@ pub struct Textures {
   pub background: Handle<Image>,
 }
 
-/// Text2d faces used by the gameplay HUD. The menus draw with egui, so the
-/// 16 MB CJK face is only loaded when a game actually needs it.
-#[derive(Resource, Default)]
-pub struct UiFont {
-  stack: Option<FontSource>,
-}
-
-impl UiFont {
-  /// Full CJK primary face followed by a broad symbol fallback.
-  pub fn stack(&self) -> &FontSource { self.stack.as_ref().expect("gameplay font requested before it was loaded") }
-
-  pub fn load(&mut self, assets: &AssetServer) {
-    if self.stack.is_some() {
-      return;
-    }
-    let cjk = assets.load("fonts/NotoSansCJKsc-Regular.otf");
-    let symbols = assets.load("fonts/NotoSansSymbols2-Regular.ttf");
-    self.stack = Some(FontSource::list([FontSource::Handle(cjk), FontSource::Handle(symbols)]));
-  }
-}
-
 pub fn setup_assets(mut commands: Commands, mut images: ResMut<Assets<Image>>, assets: Res<AssetServer>) {
   let textures = Textures {
     pass: images.add(note_glyph(NOTE_SIZE)),
@@ -55,7 +33,6 @@ pub fn setup_assets(mut commands: Commands, mut images: ResMut<Assets<Image>>, a
     background: assets.load("backgrounds/default.jpg"),
   };
   commands.insert_resource(textures);
-  commands.insert_resource(UiFont::default());
 }
 
 /// Releases the CPU copy of the bundled background once it has been uploaded.

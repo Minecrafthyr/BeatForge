@@ -114,19 +114,7 @@ pub fn snap(time: f32, duration: f32, grid: BeatGrid) -> Option<f32> {
 }
 
 /// Builds the envelope used for tempo detection from merged band flux.
-pub fn envelope(flux: &[f32], channels: usize, frames: usize) -> Vec<f32> {
-  (0..frames)
-    .into_par_iter()
-    .map(|frame| {
-      (0..channels)
-        .flat_map(|channel| {
-          let row = (channel * frames + frame) * BANDS;
-          flux[row..row + BANDS].iter()
-        })
-        .sum()
-    })
-    .collect()
-}
+pub fn envelope(flux: &[f32], channels: usize, frames: usize) -> Vec<f32> { (0..frames).into_par_iter().map(|frame| (0..channels).map(|channel| (channel * frames + frame) * BANDS).flat_map(|row| flux[row..row + BANDS].iter()).sum()).collect() }
 
 #[cfg(test)]
 mod tests {

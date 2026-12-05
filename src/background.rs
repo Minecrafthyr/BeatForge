@@ -91,14 +91,7 @@ pub fn fit_size(area: Vec2, aspect: f32, fit: BackgroundFit) -> Vec2 {
 }
 
 fn camera_area(projections: &Query<&Projection, With<Camera2d>>) -> Vec2 {
-  projections
-    .iter()
-    .find_map(|projection| match projection {
-    Projection::Orthographic(ortho) => Some(ortho.area.size()),
-    _ => None,
-    })
-    .filter(|size| size.x > 1.0 && size.y > 1.0)
-    .unwrap_or(FALLBACK_AREA)
+  projections.iter().find_map(|projection| if let Projection::Orthographic(ortho) = projection { Some(ortho.area.size()) } else { None }).filter(|size| size.x > 1.0 && size.y > 1.0).unwrap_or(FALLBACK_AREA)
 }
 
 /// Keeps the bundled background centered and scaled with the configured fit,

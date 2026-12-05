@@ -136,6 +136,7 @@ snapshot_fields! {
   ShowTopInfo => appearance.show_top_info,
   ShowHitNames => appearance.show_hit_names,
   ShowFps => appearance.show_fps,
+  HudMargin => appearance.hud_margin,
   FpsLimit => appearance.fps_limit,
   HardwareDecode => appearance.hardware_decode,
   BackgroundPath => appearance.background_path,

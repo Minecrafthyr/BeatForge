@@ -26,6 +26,13 @@ fn one_lane_color_override_keeps_the_other_palette_colors() {
 }
 
 #[test]
+fn hud_margin_defaults_to_twenty_pixels_for_new_and_old_settings() {
+  assert_eq!(Appearance::default().hud_margin, 20.0);
+  let appearance: Appearance = serde_json::from_str("{}").unwrap();
+  assert_eq!(appearance.hud_margin, 20.0, "settings written before the margin option must keep the default");
+}
+
+#[test]
 fn legacy_lane_color_arrays_still_deserialize() {
   let appearance: Appearance = serde_json::from_str(r#"{"lane_colors":[[0.1,0.2,0.3],null]}"#).unwrap();
   assert_eq!(appearance.lane_colors.overrides, vec![Some([0.1, 0.2, 0.3]), None]);

@@ -36,6 +36,7 @@ pub(super) const TIP_NOTE_SOUNDS: Tip = Tip::new(
 pub(super) const TIP_NOTE_VOLUMES: Tip = Tip::new("每类音量", "经过、打击、长按各自的音量倍率；在“打击音效音量”的基础上再缩放。某一类设为 0% 只会关闭该类，100% 为默认，200% 为两倍。", "100%");
 pub(super) const TIP_SOUND_PATH: Tip = Tip::new("音效文件", "该音符类型播放的音频文件路径；输入框失去焦点后立即生效。文件无法读取或解码时会显示原因，并改用“音效风格”对应的声音。", "留空 = 内置风格");
 pub(super) const TIP_SHOW_FPS: Tip = Tip::new("显示 FPS", "在游玩界面右下角显示实时帧率。", "关");
+pub(super) const TIP_HUD_MARGIN: Tip = Tip::new("窗口边距", "游玩 HUD 与窗口边缘保持的固定距离，单位是逻辑像素；调整后立即生效。", "20 px");
 pub(super) const TIP_DISABLE_VIDEO: Tip = Tip::new("禁用视频", "视频只作为背景；关闭后仍会从视频音轨生成谱面。下次开始游玩时生效。", "关");
 pub(super) const TIP_AUTOPLAY: Tip = Tip::new("自动演示", "全部音符自动判定为完美，用来预览谱面；演示的成绩不记入游玩历史，也不参与最佳成绩。", "关");
 pub(super) const TIP_LOOP_SONG: Tip = Tip::new("单曲循环", "一曲结束后自动重开同一首曲目。结算界面会停留几秒，可在结算界面或设置中随时关闭；窗口在后台时也会继续计时并自动重开。", "关");

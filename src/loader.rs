@@ -274,7 +274,7 @@ pub fn load(path: &Path, progress: &mut dyn FnMut(f32, &str), hardware_decode: b
         (frame, started.elapsed())
       })
     });
-    let samples = scope.spawn(move || -> Result<(Vec<f32>, Duration), String> {
+    let samples = scope.spawn(move || -> Result<_, String> {
       let started = Instant::now();
       let frame = decode_audio(path, usize::from(info.audio_channels), info.duration)?;
       Ok((frame, started.elapsed()))

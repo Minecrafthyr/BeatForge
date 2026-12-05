@@ -57,12 +57,6 @@ pub fn menu_ui(
           data.set_difficulty(level);
           data.regenerate();
         }
-        left.horizontal(|ui| {
-          ui.label(egui::RichText::new(difficulty::label(level)).size(16.0).strong().color(GOLD));
-          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(format!("{} 列 × {} 声道", data.params.total_lanes(), data.params.merge_channels)).size(11.0).color(MUTED));
-          });
-        });
         left.add_space(6.0);
 
         left.section_heading("媒体");
@@ -247,9 +241,8 @@ pub fn menu_ui(
   }
 }
 
-fn format_time_into(seconds: f32, out: &mut String) {
+fn format_time_into(seconds: f32, out: &mut impl std::fmt::Write) {
   let seconds = seconds.max(0.0) as u32;
-  out.clear();
   _ = write!(out, "{}:{:02}", seconds / 60, seconds % 60);
 }
 

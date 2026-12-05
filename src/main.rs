@@ -92,7 +92,7 @@ fn main() {
         game::update_notes.run_if(app::window_visible),
         game::update_hold_visuals.run_if(app::window_visible),
         game::update_effects.run_if(app::window_visible),
-        game::update_hud.run_if(app::window_visible),
+        game::update_popup.run_if(app::window_visible),
         game::update_video.run_if(app::window_visible),
         game::pump_video.run_if(app::window_background),
       )
