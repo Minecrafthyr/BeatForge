@@ -72,23 +72,23 @@ impl Source for SharedSamples {
 }
 
 pub struct AudioEngine {
-  sink: Option<MixerDeviceSink>,
-  player: Option<Player>,
-  error: Option<String>,
-  stretch: Option<StretchJob>,
-  prepared: Option<(f32, Arc<Vec<f32>>)>,
+  sink: Option<MixerDeviceSink> = None,
+  player: Option<Player> = None,
+  error: Option<String> = None,
+  stretch: Option<StretchJob> = None,
+  prepared: Option<(f32, Arc<Vec<f32>>)> = None,
   /// Built-in feedback voices indexed by [`SoundStyle::index`], rendered on
   /// first use and kept for the engine's lifetime so mixing per-kind styles
   /// never re-renders.
-  style_cache: [Option<StyleVoices>; SoundStyle::ALL.len()],
+  style_cache: [Option<StyleVoices>; SoundStyle::ALL.len()] = [const { None }; SoundStyle::ALL.len()],
   /// Custom feedback sound files by path, decoded on first use.
   custom: HashMap<String, CustomSound>,
   /// Seconds of audio the device has accepted but not played yet.
-  output_latency: f32,
+  output_latency: f32 = 0.0,
   /// Source-audio seconds per second of the played buffer.
-  source_scale: f32,
+  source_scale: f32 = 1.0,
   /// Output latency expressed in source-audio seconds.
-  latency_source: f32,
+  latency_source: f32 = 0.0,
 }
 
 impl AudioEngine {
@@ -102,10 +102,9 @@ impl AudioEngine {
       BufferSize::Fixed(frames) => *frames as f32 / config.sample_rate().get() as f32,
       BufferSize::Default => 0.0,
       };
-      Self { sink: Some(sink), player: None, error: None, stretch: None, prepared: None, style_cache: [const { None }; SoundStyle::ALL.len()], custom: HashMap::new(), output_latency, source_scale: 1.0, latency_source: 0.0 }
+      Self { sink: Some(sink), custom: HashMap::new(), output_latency, .. }
     }
-    Err(error) =>
-      Self { sink: None, player: None, error: Some(error.to_string()), stretch: None, prepared: None, style_cache: [const { None }; SoundStyle::ALL.len()], custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 },
+    Err(error) => Self { error: Some(error.to_string()), custom: HashMap::new(), .. },
     }
   }
 
@@ -320,7 +319,7 @@ impl AudioEngine {
   /// [`AudioEngine::is_active`] stays false, like a machine without audio.
   /// Custom sound files still decode, so their errors are testable.
   #[cfg(test)]
-  pub fn no_output() -> Self { Self { sink: None, player: None, error: None, stretch: None, prepared: None, style_cache: [const { None }; SoundStyle::ALL.len()], custom: HashMap::new(), output_latency: 0.0, source_scale: 1.0, latency_source: 0.0 } }
+  pub fn no_output() -> Self { Self { custom: HashMap::new(), .. } }
 }
 
 /// Uses ffmpeg's `atempo` filter (chained outside 0.5–2.0×) to change tempo
@@ -534,7 +533,7 @@ pub fn balance_gain(stereo: &[f32]) -> f32 {
   let stats: Vec<(f32, f32)> = frames
     .par_iter()
     .map(|frame| {
-      let (power, peak) = frame.into_iter().fold((0.0, 0.0f32), |(power, peak), &sample| (sample.mul_add(sample, power), peak.max(sample.abs())));
+      let (power, peak) = frame.iter().fold((0.0, 0.0f32), |(power, peak), &sample| (sample.mul_add(sample, power), peak.max(sample.abs())));
       ((power / frame.len() as f32).sqrt(), peak)
     })
     .collect();

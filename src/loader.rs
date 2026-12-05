@@ -162,8 +162,8 @@ pub fn decode_audio(path: &Path, channels: usize, duration: f32) -> Result<Vec<f
   });
 
   let mut samples = Vec::with_capacity((duration.clamp(0.0, 7200.0) * DECODE_RATE as f32 * channels as f32) as usize);
-  let mut pending = Vec::with_capacity(64 * 1024 + 3);
-  let mut buffer = [0u8; 64 * 1024];
+  let mut pending = Vec::with_capacity(4 * 4096 + 3);
+  let mut buffer = [0u8; 4 * 4096];
   loop {
     let read = match stdout.read(&mut buffer) {
     Ok(0) => break,

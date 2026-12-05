@@ -109,24 +109,16 @@ pub struct RunResult {
 
 /// Accuracy grade shared by the result screen and the compact history list.
 pub fn grade(accuracy: f32, full_combo: bool) -> &'static str {
-  if full_combo && accuracy >= 0.99 {
-    "SSS"
-  } else if accuracy >= 0.975 {
-    "SS"
-  } else if accuracy >= 0.95 {
-    "S"
-  } else if accuracy >= 0.9 {
-    "A"
-  } else if accuracy >= 0.85 {
-    "B"
-  } else if accuracy >= 0.75 {
-    "C"
-  } else if accuracy >= 0.5 {
-    "D"
-  } else if accuracy >= 0.25 {
-    "E"
-  } else {
-    "F"
+  match accuracy {
+  a if a >= 0.99 && full_combo => "SS",
+  a if a >= 0.975 => "SS",
+  a if a >= 0.95 => "S",
+  a if a >= 0.9 => "A",
+  a if a >= 0.85 => "B",
+  a if a >= 0.75 => "C",
+  a if a >= 0.65 => "D",
+  a if a >= 0.5 => "E",
+  _ => "F",
   }
 }
 

@@ -152,7 +152,7 @@ pub fn generate(analysis: &Analysis, params: &Params) -> Chart {
   }
 
   let merged = Merged::new(analysis, target);
-  let grid = beat::detect(&beat::envelope(&merged.channel_bands.flux(), merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
+  let grid = beat::detect(&beat::envelope(merged.channel_bands.flux(), merged.channels, merged.frames), analysis.hop_seconds, analysis.frame_offset);
   chart.bpm = grid.bpm;
   let frequency = content_range(analysis);
   let loudness_reference = percentile(merged.channel_bands.rms().iter().copied(), 0.90).max(1e-4);
