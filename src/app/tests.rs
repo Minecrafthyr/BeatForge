@@ -69,15 +69,6 @@ fn note_kind_and_lane_colors_compose_per_note() {
 }
 
 #[test]
-fn legacy_note_kind_colors_are_read_into_the_sets() {
-  let appearance: Appearance = serde_json::from_str(r#"{"note_pass_color":[0.1,0.2,0.3],"note_hit_color":[0.4,0.5,0.6],"note_hold_color":null}"#).unwrap();
-  assert_eq!(appearance.legacy_note_pass_color, Some([0.1, 0.2, 0.3]));
-  assert_eq!(appearance.legacy_note_hit_color, Some([0.4, 0.5, 0.6]));
-  assert_eq!(appearance.legacy_note_hold_color, None);
-  assert!(appearance.note_pass_colors.is_auto());
-}
-
-#[test]
 fn lane_color_categories_are_independent_and_support_solid_colors() {
   let mut appearance = Appearance::default();
   appearance.note_colors.set_override(1, [0.1, 0.2, 0.3]);
@@ -158,7 +149,7 @@ fn background_state_deactivates_the_camera_on_focus_loss_and_occlusion() {
   world.run_system_once(update_background_state).unwrap();
   assert!(world.resource::<BackgroundState>().is_background());
   assert!(!world.resource::<BackgroundState>().catching_up());
-  assert!(world.get::<Camera>(camera).unwrap().is_active);
+  assert!(!world.get::<Camera>(camera).unwrap().is_active);
 
   world.get_mut::<Window>(window).unwrap().focused = true;
   world.write_message(WindowOccluded { window, occluded: true });

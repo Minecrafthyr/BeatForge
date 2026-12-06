@@ -98,18 +98,49 @@ pub fn video_display_size(stream: &serde_json::Value) -> (u32, u32) {
   (width, height)
 }
 
-/// Probes the first video stream's displayed dimensions. Still images and
-/// animated GIFs work too, so background sources of any resolution can size
-/// their decoder buffer before the first frame arrives.
-pub fn probe_video_size(path: &Path) -> Option<(u32, u32)> {
-  let output = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation", "-of", "json"]).arg(path).output().ok()?;
+/// What the first video stream reports: the displayed dimensions and whether
+/// the source holds a single frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoProbe {
+  pub width: u32,
+  pub height: u32,
+  /// The source is a still image rather than an animation or video.
+  pub still: bool,
+}
+
+/// Probes the first video stream's displayed dimensions and frame count. Still
+/// images and animated GIFs work too, so background sources of any resolution
+/// can size their decoder buffer before the first frame arrives, and the
+/// decoder can pick a single-frame or looping mode. Detection reads ffprobe's
+/// demuxer and stream metadata, so it does not trust the file extension.
+pub fn probe_video(path: &Path) -> Option<VideoProbe> {
+  let output = Command::new("ffprobe")
+    .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,sample_aspect_ratio,nb_frames,duration,avg_frame_rate:stream_tags=rotate:stream_side_data=rotation:format=format_name,duration", "-of", "json"])
+    .arg(path)
+    .output()
+    .ok()?;
   if !output.status.success() {
     return None;
   }
   let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
   let stream = json["streams"].as_array()?.first()?;
   let (width, height) = video_display_size(stream);
-  (width > 0 && height > 0).then_some((width, height))
+  (width > 0 && height > 0).then_some(VideoProbe { width, height, still: stream_is_still(stream, &json["format"]) })
+}
+
+/// Whether ffprobe metadata describes a single-frame source.
+///
+/// A reported frame count is authoritative. Without one, the demuxer name
+/// separates single-image readers (`image2`, `png_pipe`, …) from animations
+/// (`gif`, `apng`) and moving-image containers. A container whose metadata
+/// exposes no frame count is treated as an animation: looping an unexpected
+/// video is safer than freezing it on its first frame.
+fn stream_is_still(stream: &serde_json::Value, format: &serde_json::Value) -> bool {
+  if let Some(frames) = stream["nb_frames"].as_u64().or_else(|| stream["nb_frames"].as_str().and_then(|text| text.parse().ok())) {
+    return frames <= 1;
+  }
+  let name = format["format_name"].as_str().unwrap_or_default();
+  name.split(',').any(|demuxer| matches!(demuxer, "image2" | "jpeg_pipe" | "png_pipe" | "webp_pipe" | "bmp_pipe" | "tiff_pipe" | "ico"))
 }
 
 fn parse_sample_aspect_ratio(text: &str) -> f32 {
@@ -322,6 +353,22 @@ mod tests {
     assert_eq!(video_display_size(&anamorphic), (853, 480));
     let missing = serde_json::json!({ "width": 0, "height": 480 });
     assert_eq!(video_display_size(&missing), (0, 0));
+  }
+
+  #[test]
+  fn still_sources_are_detected_from_ffprobe_metadata() {
+    let still = |format_name: &str, stream: serde_json::Value| stream_is_still(&stream, &serde_json::json!({ "format_name": format_name }));
+    // Single-image demuxers expose no frame count.
+    assert!(still("jpeg_pipe", serde_json::json!({})));
+    assert!(still("image2", serde_json::json!({ "duration": "0.040000" })));
+    assert!(still("png_pipe", serde_json::json!({})));
+    // A frame count overrides the demuxer name.
+    assert!(still("mov,mp4,m4a,3gp,3g2,mj2", serde_json::json!({ "nb_frames": "1" })));
+    assert!(!still("mov,mp4,m4a,3gp,3g2,mj2", serde_json::json!({ "nb_frames": "300" })));
+    // Animations and containers without a frame count keep looping.
+    assert!(!still("gif", serde_json::json!({ "nb_frames": "3" })));
+    assert!(!still("apng", serde_json::json!({})));
+    assert!(!still("matroska,webm", serde_json::json!({ "duration": "0.300000" })));
   }
 
   #[test]

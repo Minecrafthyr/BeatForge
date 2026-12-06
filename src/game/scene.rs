@@ -181,8 +181,9 @@ pub fn update_notes(mut commands: Commands, game: Res<Gameplay>, mut notes: Quer
 /// while it has time left.
 pub fn update_popup(time: Res<Time>, mut game: ResMut<Gameplay>) {
   if let Some(popup) = &mut game.popup {
-    popup.timer -= time.delta_secs();
-    if popup.timer <= 0.0 {
+    let timer = popup.timer();
+    *timer -= time.delta_secs();
+    if *timer <= 0.0 {
       game.popup = None;
     }
   }

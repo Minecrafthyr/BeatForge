@@ -110,7 +110,7 @@ fn judgements_queue_the_sound_of_their_note_kind() {
   assert_eq!(game.hit_sounds_pending, vec![NoteKind::Hit], "the hit note queues a hit sound");
   assert_eq!(game.pass_sounds_pending, vec![NoteKind::Pass], "the pass note queues a pass sound");
 
-  world.resource_mut::<Gameplay>().notes[2].state = NoteState::Hold { quality: Judgement::Perfect, auto: true, key: None };
+  world.resource_mut::<Gameplay>().notes[2].state = NoteState::Hold { quality: Judgement::Perfect, key: None };
   world.resource_mut::<Gameplay>().time = 5.0;
   world.resource_mut::<Gameplay>().hit_sounds_pending.clear();
   world.run_system_once(judge_autoplay).expect("judge_autoplay runs");

@@ -18,13 +18,13 @@ pub fn judge_autoplay(mut game: ResMut<Gameplay>) {
     match game.notes[index].state {
     NoteState::Pending if game.time >= note.time => match note.kind {
     Hit => award_note(&mut game, index, Judgement::Perfect),
-    Hold => game.notes[index].state = NoteState::Hold { quality: Judgement::Perfect, auto: true, key: None },
+    Hold => game.notes[index].state = NoteState::Hold { quality: Judgement::Perfect, key: None },
     Pass => {
       game.notes[index].state = NoteState::Pass { started: game.time, hit: false };
       hit_pass(&mut game, index);
     }
     },
-    NoteState::Hold { auto: true, .. } if game.time >= note.end() => award_note(&mut game, index, Judgement::Perfect),
+    NoteState::Hold { .. } if game.autoplay && game.time >= note.end() => award_note(&mut game, index, Judgement::Perfect),
     // The real-play path retires faded pass notes in `resolve_notes`, which the
     // preview skips; do it here so autoplay leaves no stuck pass state.
     NoteState::Pass { started, hit: true } if game.time - started > PASS_FADE => game.notes[index].state = NoteState::Done,
@@ -57,8 +57,8 @@ pub fn resolve_notes(mut game: ResMut<Gameplay>) {
       }
     }
     NoteState::Pending if note.kind != Pass && judge_time - note.time > game.windows.normal * game.rate => actions.push((index, Resolution::Miss)),
-    NoteState::Hold { auto: false, key, .. } if judge_time < note.end() && !hold_sustained(&game, key) && game.time > note.time + 0.02 => actions.push((index, Resolution::Break)),
-    NoteState::Hold { quality, auto: false, .. } if judge_time >= note.end() => actions.push((index, Resolution::Award(quality))),
+    NoteState::Hold { key, .. } if !game.autoplay && judge_time < note.end() && !hold_sustained(&game, key) && game.time > note.time + 0.02 => actions.push((index, Resolution::Break)),
+    NoteState::Hold { quality, .. } if !game.autoplay && judge_time >= note.end() => actions.push((index, Resolution::Award(quality))),
     NoteState::Pass { started, hit: false } if game.time - started > PASS_FADE => actions.push((index, Resolution::Miss)),
     NoteState::Pass { started, hit: false } if pass_ready(&game, usize::from(note.lane), lane_pressed, judge_time, &mut pass_credits) => {
       game.notes[index].state = NoteState::Pass { started, hit: false };
@@ -130,7 +130,7 @@ pub(super) fn break_hold(game: &mut Gameplay, index: usize) {
   let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Broken { started: game.time };
-  game.popup = Some(Popup::judgement(Judgement::Miss));
+  game.popup_judgement(Judgement::Miss);
   game.effects.push((lane as u8, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }
@@ -150,7 +150,7 @@ fn hit_pass(game: &mut Gameplay, index: usize) {
   let NoteState::Pass { started, hit: false } = game.notes[index].state else { return };
   game.stats.add(Judgement::Perfect);
   game.notes[index].state = NoteState::Pass { started, hit: true };
-  game.popup = Some(Popup::judgement(Judgement::Perfect));
+  game.popup_judgement(Judgement::Perfect);
   let note = game.notes[index].note;
   game.effects.push((note.lane, Judgement::Perfect.color()));
   game.pass_sounds_pending.push(note.kind);
@@ -164,7 +164,7 @@ pub(super) fn award_note(game: &mut Gameplay, index: usize, judgement: Judgement
   let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(judgement);
   game.notes[index].state = NoteState::Done;
-  game.popup = Some(Popup::judgement(judgement));
+  game.popup_judgement(judgement);
   game.effects.push((lane as u8, judgement.color()));
   if judgement != Judgement::Miss {
     game.hit_sounds_pending.push(game.notes[index].note.kind);
@@ -231,19 +231,16 @@ fn miss_note(game: &mut Gameplay, index: usize) {
   let lane = usize::from(game.notes[index].note.lane);
   game.stats.add(Judgement::Miss);
   game.notes[index].state = NoteState::Done;
-  game.popup = Some(Popup::judgement(Judgement::Miss));
+  game.popup_judgement(Judgement::Miss);
   game.effects.push((lane as u8, Judgement::Miss.color()));
   check_restart_threshold(game, Judgement::Miss);
 }
 
 pub(super) fn judge_window(dt: f32, windows: &Windows) -> Judgement {
-  if dt <= windows.perfect {
-    Judgement::Perfect
-  } else if dt <= windows.good {
-    Judgement::Good
-  } else if dt <= windows.normal {
-    Judgement::Normal
-  } else {
-    Judgement::Miss
+  match () {
+  _ if dt <= windows.perfect => Judgement::Perfect,
+  _ if dt <= windows.good => Judgement::Good,
+  _ if dt <= windows.normal => Judgement::Normal,
+  _ => Judgement::Miss,
   }
 }

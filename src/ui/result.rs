@@ -84,21 +84,15 @@ pub fn result_ui(mut contexts: EguiContexts, mut data: ResMut<AppData>, mut next
         ui.result_row("记录", "自动演示 · 不计入历史".to_owned(), ACCENT);
       } else {
         ui.result_row("历史最佳", result.best_score.map_or_else(|| "首次游玩".to_owned(), |best| format!("{best:07}")), MUTED);
-        let (delta_text, delta_color) = match result.best_score {
-        Some(best) => {
+        let (delta_text, delta_color) = if let Some(best) = result.best_score {
           let delta = result.score as i64 - best as i64;
-          (
-            format!("{delta:+}"),
-            if delta > 0 {
-              GOLD
-            } else if delta < 0 {
-              DANGER
-            } else {
-              MUTED
-            },
-          )
-        }
-        None => ("—".to_owned(), MUTED),
+          (format!("{delta:+}"), match delta {
+          d if d > 0 => GOLD,
+          d if d < 0 => DANGER,
+          _ => MUTED,
+          })
+        } else {
+          ("—".to_owned(), MUTED)
         };
         ui.result_row("与最佳差值", delta_text, delta_color);
       }

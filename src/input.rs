@@ -184,14 +184,15 @@ pub fn key_column(key: KeyCode) -> i32 {
 /// Default 8-lane layout, with the same centered hand placement as before.
 pub fn default_lane_keys(count: usize) -> &'static [KeyCode] {
   match count {
-  0 | 1 => &[KeyF],
+  1 => &[KeyF],
   2 => &[KeyF, KeyJ],
   3 => &[KeyD, KeyF, KeyJ],
   4 => &[KeyD, KeyF, KeyJ, KeyK],
   5 => &[KeyS, KeyD, KeyF, KeyJ, KeyK],
   6 => &[KeyS, KeyD, KeyF, KeyJ, KeyK, KeyL],
   7 => &[KeyS, KeyD, KeyF, KeyG, KeyJ, KeyK, KeyL],
-  _ => &[KeyS, KeyD, KeyF, KeyG, KeyH, KeyJ, KeyK, KeyL],
+  8 => &[KeyS, KeyD, KeyF, KeyG, KeyH, KeyJ, KeyK, KeyL],
+  _ => unreachable!(),
   }
 }
 

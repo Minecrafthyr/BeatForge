@@ -65,6 +65,7 @@ impl Chart {
 
   pub fn nps(&self) -> f32 { if self.duration <= 0.0 { 0.0 } else { self.notes.len() as f32 / self.duration } }
 
+  /// (p, h, l)
   pub fn counts(&self) -> (usize, usize, usize) {
     self.notes.iter().fold((0, 0, 0), |(p, h, l), note| match note.kind {
     Pass => (p + 1, h, l),

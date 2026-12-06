@@ -29,7 +29,7 @@ pub fn game_ui(mut contexts: EguiContexts, game: Option<Res<Gameplay>>, fps: Res
   let screen = ctx.content_rect();
   let scale = hud_scale(screen, &cameras);
   paint_hud(ctx, &game, &fps, &cameras, scale);
-  if let Some((text, color, alpha)) = game.popup() {
+  if let Some((text, color, alpha)) = game.popup_display() {
     let appearance = &game.appearance;
     let margin = appearance.hud_margin.clamp(0.0, screen.width().min(screen.height()) * 0.5);
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("game-judgement")));

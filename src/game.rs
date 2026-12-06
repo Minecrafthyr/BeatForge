@@ -37,7 +37,7 @@ const NOTE_SIZE: f32 = 92.0;
 /// The pass glyph fills less of its square than the circular note sprites.
 const PASS_INK_SCALE: f32 = 1.16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
 pub enum Judgement {
   Perfect,
   Good,
@@ -79,9 +79,7 @@ enum NoteState {
   Pending,
   Hold {
     quality: Judgement,
-    auto: bool,
-    /// Physical key holding the note; `None` in free mode, where any held key
-    /// sustains every hold.
+    /// `None` if [KeyMode::Free].
     key: Option<KeyCode>,
   },
   Pass {
@@ -112,7 +110,6 @@ pub struct Stats {
   pub score: u64,
   pub judged: u32,
   pub earned: u64,
-  /// Sum of residual press timing errors in real seconds, for calibration.
   offset_sum: f32,
   offset_count: u32,
 }
@@ -152,14 +149,27 @@ impl Stats {
 }
 
 #[derive(Clone, Debug)]
-struct Popup {
-  text: &'static str,
-  color: Color,
-  timer: f32,
-  judgement: bool,
+pub enum Popup {
+  Text { text: &'static str, color: Color, timer: f32, fade_cd:f32 =1.0 },
+  Judgement { judgement: Judgement, timer: f32=0.6, fade_cd:f32 =0.2  },
 }
 impl Popup {
-  pub fn judgement(judgement: Judgement) -> Self { Self { text: judgement.label(), color: judgement.color(), timer: 1.0, judgement: true } }
+  pub fn judgement(judgement: Judgement) -> Self { Self::Judgement { judgement, .. } }
+
+  pub fn timer(&mut self) -> &mut f32 {
+    match self {
+    Popup::Text { timer, .. } => timer,
+    Popup::Judgement { timer, .. } => timer,
+    }
+  }
+
+  /// (text, color, alpha)
+  pub fn tuple(&self) -> (&'static str, Color, f32) {
+    match *self {
+    Popup::Text { text, color, timer, fade_cd } => (text, color, (timer / fade_cd).clamp(0.0, 1.0)),
+    Popup::Judgement { judgement, timer, fade_cd } => (judgement.label(), judgement.color(), (timer / fade_cd).clamp(0.0, 1.0)),
+    }
+  }
 }
 #[derive(Clone, Debug)]
 pub struct Lane {
@@ -237,12 +247,20 @@ pub struct Gameplay {
 impl Gameplay {
   pub fn intro_alpha(&self) -> f32 { if !self.appearance.fade_game_info || self.time <= 4.0 { 1.0 } else { 1.0 - ((self.time - 4.0) / 2.0).clamp(0.0, 1.0) } }
 
-  pub fn popup(&self) -> Option<(&'static str, Color, f32)> {
-    let popup = self.popup.as_ref()?;
-    if popup.judgement && !self.appearance.show_hit_names {
-      return None;
+  pub fn popup_judgement(&mut self, judgement: Judgement) {
+    match &mut self.popup {
+    Some(Popup::Judgement { judgement: judgement_old, .. }) if *judgement_old > judgement => {}
+    _ => self.popup = Some(Popup::judgement(judgement)),
     }
-    Some((popup.text, popup.color, (popup.timer / 0.4).clamp(0.0, 1.0)))
+  }
+
+  pub fn popup_display(&self) -> Option<(&'static str, Color, f32)> {
+    let popup = self.popup.as_ref()?;
+    if matches!(popup, Popup::Judgement { .. }) && !self.appearance.show_hit_names {
+      return None
+    }
+    let (text, color, alpha) = popup.tuple();
+    Some((text, color, alpha))
   }
 
   fn any_key_held(&self) -> bool { !self.held_keys.is_empty() }
@@ -253,7 +271,7 @@ impl Gameplay {
     if lane >= self.lanes.len() {
       return;
     }
-    self.popup = Some(Popup::judgement(Judgement::Perfect));
+    self.popup_judgement(Judgement::Perfect);
     self.effects.push((lane as u8, Judgement::Perfect.color()));
     self.hit_sounds_pending.push(NoteKind::Hit);
   }
@@ -519,7 +537,7 @@ pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppD
     if game.time >= 0.0 {
       game.time = 0.0;
       if !audio.poll_stretch() {
-        game.popup = Some(Popup { text: "正在准备倍速音频…", color: Judgement::Good.color(), timer: 0.25, judgement: false });
+        game.popup = Some(Popup::Text { text: "正在准备倍速音频…", color: Judgement::Good.color(), timer: 0.5, fade_cd: 0.25 });
         return;
       }
       game.started = true;
@@ -534,7 +552,7 @@ pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppD
         game.clock_lead = audio.position().unwrap_or(0.0);
       }
       if !game.audio_ok {
-        game.popup = Some(Popup { text: "没有可用的音频输出", color: Judgement::Miss.color(), timer: 2.0, judgement: false });
+        game.popup = Some(Popup::Text { text: "没有可用的音频输出", color: Judgement::Miss.color(), timer: 2.0, fade_cd: 0.5 });
       }
     }
     return;
@@ -548,19 +566,14 @@ pub fn advance_clock(time: Res<Time>, mut game: ResMut<Gameplay>, data: Res<AppD
     game.clock_live = true;
     game.clock_lead = audio.position().unwrap_or(0.0);
   }
-  if game.audio_ok {
-    if audio.finished() {
-      // Once the sample buffer is exhausted the reported position stops
-      // moving; keep the clock running so the results screen still arrives.
-      game.time += dt * game.rate;
-    } else if let Some(position) = audio.position() {
-      // Advance on wall time so notes scroll smoothly between the device's
-      // buffer-sized position updates, but never fall behind audible audio.
-      let audio_position = (position - game.clock_lead).max(0.0);
-      game.time = (game.time + dt * game.rate).max(audio_position);
-    } else {
-      game.time += dt * game.rate;
-    }
+  if game.audio_ok
+    && !audio.finished()
+    && let Some(position) = audio.position()
+  {
+    // Advance on wall time so notes scroll smoothly between the device's
+    // buffer-sized position updates, but never fall behind audible audio.
+    let audio_position = (position - game.clock_lead).max(0.0);
+    game.time = (game.time + dt * game.rate).max(audio_position);
   } else {
     game.time += dt * game.rate;
   }

@@ -15,6 +15,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use crate::app::{AppData, BackgroundFit, BackgroundState, ScreenInfo};
 use crate::game::{Gameplay, clock_running};
+use crate::loader::VideoProbe;
 use crate::textures::Textures;
 use crate::video::{FramePipe, SourceKind, VideoSize, VideoState, hardware_decoding};
 
@@ -32,7 +33,7 @@ const FALLBACK_AREA: Vec2 = Vec2::new(1280.0, 800.0);
 /// Fallback decode size when a source reports no usable dimensions.
 const CUSTOM_WIDTH: u32 = 1280;
 const CUSTOM_HEIGHT: u32 = 720;
-const CUSTOM_FPS: f32 = 30.0;
+const CUSTOM_FPS: f32 = 60.0;
 
 #[derive(Component)]
 pub struct DefaultBackground;
@@ -169,11 +170,13 @@ impl CustomBackground {
   fn start(&mut self, commands: &mut Commands, images: &mut Assets<Image>, path: PathBuf, max_edge: Option<u32>, hardware: bool) {
     // Probe before opening the pipe so the texture matches the source's
     // displayed dimensions and aspect ratio. Images, GIFs and videos all work;
-    // only sources beyond the decode budget are scaled down.
+    // only sources beyond the decode budget are scaled down. The same probe
+    // reports whether the source decodes to a single frame.
     let fallback = VideoSize::new(CUSTOM_WIDTH, CUSTOM_HEIGHT);
-    let size = crate::loader::probe_video_size(&path).map(|(width, height)| VideoSize::new(width, height)).unwrap_or(fallback).decode(max_edge);
+    let probe = crate::loader::probe_video(&path);
+    let size = probe.map(|probe| VideoSize::new(probe.width, probe.height)).unwrap_or(fallback).decode(max_edge);
     let extension = path.extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase).unwrap_or_default();
-    let kind = if is_still_image(&extension) { SourceKind::Still } else { SourceKind::Loop };
+    let kind = if is_still_image(probe) { SourceKind::Still } else { SourceKind::Loop };
     // Animated GIFs are a software codec; trying the GPU first would only add
     // a failed decoder start to every wallpaper load.
     let hardware = kind == SourceKind::Loop && extension != "gif" && hardware && hardware_decoding();
@@ -201,10 +204,7 @@ impl CustomBackground {
     let target = (self.elapsed * CUSTOM_FPS) as u64;
     let mut newest = None;
     if !active.finished {
-      loop {
-        if active.next_index > target {
-          break;
-        }
+      while active.next_index <= target {
         match active.pipe.try_next() {
         Ok(frame) => {
           active.next_index += 1;
@@ -300,9 +300,10 @@ pub fn update_custom_background(
   custom.update_frames(&mut images, area, enabled, delta, data.appearance.background_fit, &mut sprites);
 }
 
-/// Image extensions ffmpeg can decode as a single still. Everything else is
-/// treated as an animation or video and loops.
-fn is_still_image(extension: &str) -> bool { ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "ico"].contains(&extension) }
+/// Whether the probed source is a single-frame image, so it decodes once
+/// instead of looping. Detection uses ffprobe's stream and demuxer metadata
+/// rather than the path's extension, which may be missing or wrong.
+fn is_still_image(probe: Option<VideoProbe>) -> bool { probe.is_some_and(|probe| probe.still) }
 
 #[cfg(test)]
 mod tests {

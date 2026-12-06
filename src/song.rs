@@ -80,11 +80,7 @@ pub fn load_song(hash: u64) -> SongData { read_song(&song_path(hash)) }
 
 fn read_song(path: &Path) -> SongData {
   let Ok(text) = std::fs::read_to_string(path) else { return SongData::default() };
-  let mut song: SongData = serde_json::from_str(&text).unwrap_or_default();
-  for chart in &mut song.charts {
-    chart.migrate_note_kind_colors();
-  }
-  song
+  serde_json::from_str(&text).unwrap_or_default()
 }
 
 /// Writes one song's data atomically enough for a small desktop app.
@@ -145,13 +141,6 @@ pub struct ChartSetting {
   pub note_hit_colors: LaneColorSet = LaneColorSet::AUTO,
   pub note_hold_colors: LaneColorSet = LaneColorSet::AUTO,
   pub lane_keys: Vec<String> = vec![],
-  /// Version-2 solid note-kind colors, migrated into the per-kind color sets.
-  #[serde(default, rename = "note_pass_color", skip_serializing)]
-  pub legacy_note_pass_color: Option<[f32; 3]> = None,
-  #[serde(default, rename = "note_hit_color", skip_serializing)]
-  pub legacy_note_hit_color: Option<[f32; 3]> = None,
-  #[serde(default, rename = "note_hold_color", skip_serializing)]
-  pub legacy_note_hold_color: Option<[f32; 3]> = None,
 }
 
 impl Default for ChartSetting {
@@ -180,9 +169,6 @@ impl ChartSetting {
       note_hit_colors: data.appearance.note_hit_colors.clone(),
       note_hold_colors: data.appearance.note_hold_colors.clone(),
       lane_keys: data.appearance.lane_keys.clone(),
-      legacy_note_pass_color: None,
-      legacy_note_hit_color: None,
-      legacy_note_hold_color: None,
     }
   }
 
@@ -206,22 +192,6 @@ impl ChartSetting {
     appearance.lane_keys.clone_from(&self.lane_keys);
     if audio_only {
       appearance.background_path = self.background.clone().unwrap_or_default();
-    }
-  }
-
-  /// Moves the old single note-kind colors into the per-kind color sets.
-  fn migrate_note_kind_colors(&mut self) {
-    let auto = self.note_pass_colors.is_auto();
-    if auto && let Some(color) = self.legacy_note_pass_color.take() {
-      self.note_pass_colors.solid = Some(color);
-    }
-    let auto = self.note_hit_colors.is_auto();
-    if auto && let Some(color) = self.legacy_note_hit_color.take() {
-      self.note_hit_colors.solid = Some(color);
-    }
-    let auto = self.note_hold_colors.is_auto();
-    if auto && let Some(color) = self.legacy_note_hold_color.take() {
-      self.note_hold_colors.solid = Some(color);
     }
   }
 

@@ -156,7 +156,7 @@ fn start_note(game: &mut Gameplay, index: usize, quality: Judgement, key: Option
   match note.kind {
   Hit => award_note(game, index, quality),
   Hold => {
-    game.notes[index].state = NoteState::Hold { quality, auto: false, key };
+    game.notes[index].state = NoteState::Hold { quality, key };
     // A hold's starting judgement already counts: restart now instead of
     // waiting for the tail to be released.
     check_restart_threshold(game, quality);
@@ -221,7 +221,8 @@ fn press_free(game: &mut Gameplay, _key: KeyCode) {
 fn release_key(game: &mut Gameplay, key: KeyCode) {
   for index in 0..game.notes.len() {
     let note = game.notes[index].note;
-    if let NoteState::Hold { quality, auto: false, key: Some(held) } = game.notes[index].state
+    if !game.autoplay
+      && let NoteState::Hold { quality, key: Some(held) } = game.notes[index].state
       && held == key
     {
       if judge_time(game) >= note.end() - 0.03 {

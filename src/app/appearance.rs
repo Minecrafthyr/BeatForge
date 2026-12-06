@@ -220,17 +220,6 @@ pub struct Appearance {
   pub note_hold_colors: LaneColorSet = LaneColorSet::AUTO,
   /// Per-lane key overrides by display name; missing entries use the default layout.
   pub lane_keys: Vec<String> = vec![],
-  /// Legacy switch from before `background_path` became the only background
-  /// control. Read during migration, never written again.
-  #[serde(default, rename = "background_image", skip_serializing)]
-  pub legacy_background_image: Option<bool> = None,
-  /// Version-2 solid note-kind colors, migrated into the per-kind color sets.
-  #[serde(default, rename = "note_pass_color", skip_serializing)]
-  pub legacy_note_pass_color: Option<[f32; 3]> = None,
-  #[serde(default, rename = "note_hit_color", skip_serializing)]
-  pub legacy_note_hit_color: Option<[f32; 3]> = None,
-  #[serde(default, rename = "note_hold_color", skip_serializing)]
-  pub legacy_note_hold_color: Option<[f32; 3]> = None,
 }
 
 impl Default for Appearance {

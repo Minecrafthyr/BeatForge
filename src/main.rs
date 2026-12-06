@@ -221,45 +221,45 @@ fn parse_args() -> Result<StartOptions, String> {
       options.path = None;
     }
     "--play" => {
-      options.path = Some(PathBuf::from(args.next().ok_or("--play 需要一个文件路径")?));
+      options.path = Some(PathBuf::from(args.next().ok_or("--play <路径>")?));
       options.demo = false;
       options.auto_start = true;
     }
     "--autoplay" => options.autoplay = true,
     "--auto-start" => options.auto_start = true,
     "--difficulty" => {
-      let value = args.next().ok_or("--difficulty 需要一个 1–10 的等级")?;
+      let value = args.next().ok_or("--difficulty [1–10]")?;
       options.difficulty = Some(value.parse::<u8>().map_err(|_| format!("无效的难度：{value}"))?);
     }
     "--rate" => {
-      let value = args.next().ok_or("--rate 需要一个倍率")?;
+      let value = args.next().ok_or("--rate <倍率>")?;
       options.rate = Some(value.parse::<f32>().map_err(|_| format!("无效的倍率：{value}"))?);
     }
     "--capture" => {
-      let value = args.next().ok_or("--capture 需要一个秒数")?;
+      let value = args.next().ok_or("--capture <秒数>")?;
       options.capture_at = Some(value.parse::<f32>().map_err(|_| format!("无效的截图时间：{value}"))?);
       options.auto_start = true;
       options.autoplay = true;
     }
     "--out" => {
-      options.capture_path = Some(PathBuf::from(args.next().ok_or("--out 需要一个路径")?));
+      options.capture_path = Some(PathBuf::from(args.next().ok_or("--out <路径>")?));
     }
     "--pause-at" => {
-      let value = args.next().ok_or("--pause-at 需要一个秒数")?;
+      let value = args.next().ok_or("--pause-at <秒>")?;
       options.pause_at = Some(value.parse::<f32>().map_err(|_| format!("无效的暂停时间：{value}"))?);
     }
     "--resume-after" => {
-      let value = args.next().ok_or("--resume-after 需要一个秒数")?;
+      let value = args.next().ok_or("--resume-after <秒>")?;
       options.resume_after = Some(value.parse::<f32>().map_err(|_| format!("无效的继续时间：{value}"))?);
     }
     "--menu-shot" => {
-      options.capture_menu = Some(PathBuf::from(args.next().ok_or("--menu-shot 需要一个路径")?));
+      options.capture_menu = Some(PathBuf::from(args.next().ok_or("--menu-shot <路径>")?));
     }
     "--preview-shot" => {
-      options.capture_preview = Some(PathBuf::from(args.next().ok_or("--preview-shot 需要一个路径")?));
+      options.capture_preview = Some(PathBuf::from(args.next().ok_or("--preview-shot <路径>")?));
     }
     "--benchmark" => {
-      let value = args.next().ok_or("--benchmark 需要一个秒数")?;
+      let value = args.next().ok_or("--benchmark <秒>")?;
       options.benchmark = Some(value.parse::<f32>().map_err(|_| format!("无效的基准时长：{value}"))?);
       options.auto_start = true;
       options.autoplay = true;
